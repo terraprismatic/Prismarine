@@ -1004,6 +1004,11 @@ unsafe extern "C" fn poll_devices() -> i32 {
         }
         // Neutral during load, except for the winner's movement before reset.
         let motion = crate::stage::replay::network::victory(base, settings);
+        #[cfg(feature = "trial-replay")]
+        if let Some((tick, mode)) = crate::stage::replay::network::post_match_poll() {
+            selection::post_match(base, tick, mode);
+            return result;
+        }
         for (input, previous) in [
             (layout::P1_INPUT, layout::P1_PREVIOUS),
             (layout::P2_INPUT, layout::P2_PREVIOUS),

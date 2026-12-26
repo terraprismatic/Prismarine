@@ -271,6 +271,10 @@ pub(crate) fn observe(
         }
         if network::between_rounds() {
             crate::native::discard_retired(registry);
+            #[cfg(feature = "trial-replay")]
+            if run.score.complete() {
+                return;
+            }
             if let Err(reason) = run.resume_round(memory, base) {
                 end(Err(reason));
             }
@@ -348,7 +352,7 @@ pub(crate) fn observe(
     })
 }
 
-fn end(result: Result<()>) -> ! {
+pub(crate) fn end(result: Result<()>) -> ! {
     report(json!({"event":"replay_end","result":result}));
     std::process::exit(if result.is_ok() { 0 } else { 1 });
 }

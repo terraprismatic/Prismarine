@@ -198,6 +198,60 @@ fn inject(base: usize, pair: [u8; 2]) -> Result<()> {
     Ok(())
 }
 
+// Observe the native result path without accepting a default menu choice.
+// Stay inside the launcher's 30-second archive grace period at normal speed.
+#[cfg(feature = "trial-replay")]
+pub(super) fn post_match(base: usize, tick: u32, mode: network::ResultProbe) {
+    use network::ResultProbe;
+    use crate::stage::replay::end;
+    let menu = menu_state(&LocalMemory, base);
+    let root = crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT);
+    let selection = match (root, menu) {
+        (Some(0), Some((11, _, 19 | 999, 2, 0, 0, 0))) => read_state(base, [0; 2]).ok(),
+        _ => None,
+    };
+    let read = |offset| {
+        let ptr = root.filter(|p| *p != 0)? as usize;
+        crate::observe::word(&LocalMemory, ptr + offset)
+    };
+    let flags = read(layout::ROUND_FLAGS);
+    let message = root.filter(|p| *p != 0)
+        .and_then(|_| crate::observe::word(&LocalMemory, base + 0x1d1a50))
+        .filter(|p| *p != 0)
+        .and_then(|owner| crate::observe::word(&LocalMemory, (owner as usize).checked_add(0x310)?))
+        .filter(|p| *p != 0);
+    let mut inputs = [0; 2];
+    if menu.is_none() && flags.is_some_and(|f| f & 0x880000 == 0x880000) {
+        match mode {
+            ResultProbe::Confirm if tick == 420 => inputs[0] = 1,
+            ResultProbe::Dialogue(side) if message.is_some() && (420..900).contains(&tick)
+                && tick.is_multiple_of(30) => inputs[side] = 1,
+            _ => (),
+        }
+    }
+    // The return path can leave menu +34 at 999 instead of the startup 19.
+    // Test actual cursor movement without confirming either pick.
+    if tick == 720 && matches!(mode, ResultProbe::Dialogue(_))
+        && let Some(state) = selection
+        && let Some((direction, _)) = directions(state.picks[0].character).next()
+    {
+        inputs[0] = direction;
+    }
+    if tick.is_multiple_of(30) {
+        let script = message.and_then(|p| crate::observe::word(&LocalMemory, p as usize));
+        let timer = message.and_then(|p| crate::observe::word(&LocalMemory, (p as usize).checked_add(4)?));
+        report(json!({"event":"post_match_poll","tick":tick,"menu":menu,"root":root,
+            "frame":read(layout::ROUND_FRAME),"flags":flags,"inputs":inputs,"script":script,"timer":timer,
+            "selection":selection}));
+    }
+    if tick >= 900 {
+        end(Ok(()));
+    }
+    if let Err(reason) = inject(base, inputs) {
+        end(Err(reason));
+    }
+}
+
 pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
     MENU.with_borrow_mut(|menu| {
         if menu.done {

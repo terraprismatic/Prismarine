@@ -132,10 +132,21 @@ class Batch(unittest.TestCase):
         self.assertEqual(runs[2]['failure'], 'control unavailable')
         self.assertEqual(runs[3]['failure'], 'launcher exited 2')
 
+    def test_post_match_needs_both_seats_through_last_poll(self):
+        path = self.root / 'result.zip'
+        with zipfile.ZipFile(path, 'w') as archive:
+            for role, tick in [('host', 900), ('guest', 720)]:
+                row = dict(event='post_match_poll', tick=tick, inputs=[0, 0], menu=None, selection=None)
+                archive.writestr(f'{KEY}-match-{role}.jsonl.gz', gzip.compress(json.dumps(row).encode()))
+        with redirect_stdout(self.output), self.assertRaisesRegex(ValueError, 'guest: incomplete'):
+            trial['post_match_report'](path)
+
     def test_single_run_preserves_experiments_but_uncapped_is_opt_in(self):
-        with patch.dict(os.environ, PRISM_REPLAY_UNCAPPED='1', PRISM_DAMAGE_TRACE='1'):
+        with patch.dict(os.environ, PRISM_REPLAY_UNCAPPED='1', PRISM_DAMAGE_TRACE='1',
+                                PRISM_POST_MATCH='confirm'):
             env = trial['replay_env']()
             self.assertNotIn('PRISM_REPLAY_UNCAPPED', env)
+            self.assertNotIn('PRISM_POST_MATCH', env)
             self.assertEqual(env['PRISM_DAMAGE_TRACE'], '1')
             self.assertEqual(trial['replay_env'](uncapped=True)['PRISM_REPLAY_UNCAPPED'], '1')
 

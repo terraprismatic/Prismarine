@@ -46,6 +46,27 @@ are unsupported: require `replay_uncapped` on both seats in recorded rounds.
 The 75 ms simulated packet delay and prediction limits remain active. Faster
 polls can change correction depth. Use paced runs for performance comparisons.
 
+## Probe the return to character select
+
+For a completed paired fixture, add `--post-match neutral`, `--post-match confirm`
+or `--post-match dialogue` to `replay-trial.py --game ...`. Only the local
+recorded adapter continues after match point. The launcher still closes the
+room. Inspect both seats' `post_match_poll` events through poll 900. Neutral
+sends no input. Confirm tries P1 shot once at 420. Dialogue taps winner shot
+every 30 polls from 420 only during the flagged message, then tries one P1
+direction at 720 if the menu has returned. Check the actual picks before and
+after the direction; a successful replay alone does not imply cursor movement.
+
+Source `f2168e1405593754` (5fa9ddd0-arena, Ran/Ran, cards 9/9), replayed
+with `PRISM_ENEMY_ARENA=1 --uncapped --loading-test playable` in the local
+runner, matched 5,214 and 5,029 states on both seats. Neutral `1b09dd571a1e3b90`
+and single confirm `67fae9f436de88bd` retained the round root through poll 900.
+In `bc4b2e9c475961b4`, P2 taps at 420 and 450 during priority-41 script 4
+preceded root removal by poll 480 and screen 11 by 570. Menu +34 read 999,
+not the startup 19. In `3a62bb5d846a3ae7` P1 up at 720 changed Ran to Marisa
+by 750 on both seats without changing P2, cards or readiness. Do not infer
+that P2 alone or exactly two taps are required. This is not a second match.
+
 ## Replay enemy storage offline
 
 ```powershell

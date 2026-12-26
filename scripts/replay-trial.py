@@ -74,7 +74,7 @@ def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
 def replay_env(*, isolated=False, uncapped=False):
     env = {k: v for k, v in os.environ.items()
            if not (isolated and k.upper().startswith("PRISM_"))
-           and k.upper() not in ("PRISM_LOADING_TEST", "PRISM_REPLAY_UNCAPPED")}
+           and k.upper() not in ("PRISM_LOADING_TEST", "PRISM_REPLAY_UNCAPPED", "PRISM_POST_MATCH")}
     if uncapped:
         env["PRISM_REPLAY_UNCAPPED"] = "1"
     return env
@@ -120,7 +120,19 @@ def require_uncapped(info, recorded_rounds):
                 raise ValueError(f"{role} round {row['round']}: uncapped loop not active; check display mode")
 
 
-def run(game, picks, tape, loading_test=None, *, uncapped=False):
+def post_match_report(archive):
+    for role in ('host', 'guest'):
+        with verify['open_log'](archive, role) as log:
+            polls = [row for row in map(json.loads, log) if row.get('event') == 'post_match_poll']
+        if not polls or polls[-1]['tick'] != 900:
+            raise ValueError(f'{role}: incomplete post-match probe; did the match reach two wins?')
+        for row in polls:
+            if row['inputs'] != [0, 0] or row['tick'] == 900:
+                print(role, row['tick'], 'inputs', row['inputs'], 'menu', row['menu'],
+                      'selection', row['selection'])
+
+
+def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None):
     target = build(game, env=replay_env())
     out = Path(tempfile.mkdtemp(dir=target, prefix="trial-replay-"))
     print(f"Local replay directory {out}", flush=True)
@@ -129,8 +141,12 @@ def run(game, picks, tape, loading_test=None, *, uncapped=False):
         print("Uncapped: correctness-only; ignore pacing and timing data", flush=True)
     if loading_test:
         env["PRISM_LOADING_TEST"] = loading_test
+    if post_match:
+        env['PRISM_POST_MATCH'] = post_match
     launch(target, out, game, picks, tape, env).check_returncode()
     archive = archive_path(out)
+    if post_match:
+        post_match_report(archive)
     if uncapped:
         diagnostics = runpy.run_path(str(Path(__file__).with_name('triage-versus.py')))
         info = diagnostics['triage'](archive)
@@ -149,6 +165,8 @@ if __name__ == "__main__":
     parser.add_argument("guest", type=Path)
     parser.add_argument("--game", type=Path, help="build and launch against this standalone folder")
     parser.add_argument("--uncapped", action="store_true", help="uncapped replay (correctness-only)")
+    parser.add_argument('--post-match', choices=('neutral', 'confirm', 'dialogue'),
+                        help='observe results with neutral input, one P1 tap or winner dialogue taps and a P1 cursor test')
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument("--p2-right", nargs=2, type=int, metavar=("START", "STOP"),
                             help="force P2 right on first-round input indices [START, STOP)")
@@ -159,6 +177,8 @@ if __name__ == "__main__":
     experiment.add_argument("--loading-test", choices=("control", "private", "recorded-prefix", "playable"),
                             help="playable uses private loading RNG without skew; other modes skew rematch loading")
     args = parser.parse_args()
+    if args.post_match and not args.game:
+        parser.error('--post-match requires --game')
     if args.uncapped and not args.game:
         parser.error("--uncapped requires --game")
     if args.loading_test and not args.game:
@@ -181,6 +201,7 @@ if __name__ == "__main__":
         if args.game:
             if args.loading_test and len(tape) < 2:
                 parser.error("--loading-test needs a recording with a rematch")
-            run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped)
+            run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped,
+                            post_match=args.post_match)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

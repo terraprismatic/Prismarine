@@ -433,6 +433,14 @@ pub(crate) fn prepare(base: usize, settings: Settings) {
     }
 }
 
+#[cfg(feature = "trial-replay")]
+#[derive(Clone, Copy)]
+pub(crate) enum ResultProbe {
+    Neutral,
+    Confirm,
+    Dialogue(usize),
+}
+
 struct Pending {
     human: bool,
     prior: Poll,
@@ -445,6 +453,8 @@ thread_local! {
     static VICTORY: std::cell::Cell<Option<(usize, u8, crate::bridge::Score)>> = const {std::cell::Cell::new(None)};
     static LOADING_TRIAL: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     static BETWEEN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    #[cfg(feature = "trial-replay")]
+    static POST_MATCH: std::cell::Cell<Option<(u32, ResultProbe)>> = const {std::cell::Cell::new(None)};
     #[cfg(feature = "trial-replay")]
     static UNCAPPED: std::cell::Cell<Option<bool>> = const {std::cell::Cell::new(None)};
     static HUMAN_INPUT: std::cell::Cell<u32> = const {std::cell::Cell::new(0)};
@@ -478,6 +488,13 @@ pub(crate) fn uncapped_poll() -> bool {
     true
 }
 
+#[cfg(feature = "trial-replay")]
+pub(crate) fn post_match_poll() -> Option<(u32, ResultProbe)> {
+    let (tick, mode) = POST_MATCH.get()?;
+    POST_MATCH.set(Some((tick + 1, mode)));
+    Some((tick, mode))
+}
+
 pub(crate) fn between_rounds() -> bool {
     BETWEEN.get()
 }
@@ -494,6 +511,19 @@ pub(crate) fn victory(base: usize, settings: Settings) -> [u32; 2] {
         VICTORY.set(None);
         if score.complete() {
             report(json!({"event":"match_complete","score":score}));
+            #[cfg(feature = "trial-replay")]
+            if archived_round(settings, 1).is_some()
+                && let Ok(mode) = std::env::var("PRISM_POST_MATCH")
+            {
+                let probe = match mode.as_str() {
+                    "neutral" => ResultProbe::Neutral,
+                    "confirm" => ResultProbe::Confirm,
+                    "dialogue" => ResultProbe::Dialogue(winner),
+                    _ => end(Err("invalid post-match probe")),
+                };
+                POST_MATCH.set(Some((0, probe)));
+                return [0; 2];
+            }
             end(Ok(()));
         }
         crate::native::hud::start(settings.seat, settings.delay.unwrap_or_default());
