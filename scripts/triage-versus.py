@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+from statistics import median
 import zipfile
 
 verify = runpy.run_path(str(Path(__file__).with_name('verify-versus.py')))
@@ -33,6 +34,63 @@ def subset(row, fields):
     return {k: row[k] for k in fields.split() if k in row}
 
 
+class Pressure:
+    """Compare the two input streams on one seat's observed confirmation schedule."""
+    def __init__(self, seat):
+        self.seat = seat
+        self.previous = [0, 0]
+        self.finalized = self.remote_changes = self.backlog = 0
+        self.passes = self.ticks = self.deep = self.swapped = 0
+        self.misses = 0
+        self.plain_us = []
+
+    def observe(self, row):
+        event = row['event']
+        if event == 'network_corrected':
+            # A pass can happen even on the result poll, which has no network_tick.
+            self.passes += 1
+            self.ticks += len(row['applied'])
+        if event not in ('network_tick', 'network_complete', *verify['ROUND_RESULTS']):
+            return
+        first = [None, None]
+        for world in row['worlds']:
+            words = world['inputs']
+            for side in range(2):
+                if words[side] != self.previous[side]:
+                    self.remote_changes += int(side != self.seat)
+                    if first[side] is None:
+                        first[side] = self.finalized
+            self.finalized += 1
+            self.previous = words
+        # The terminal batch stops at the result, not the speculative head.
+        if event != 'network_tick':
+            return
+        n = row['index']
+        self.backlog += n - self.finalized
+
+        # PredictRepeatLast rewinds from the earliest newly confirmed change.
+        # A world can only be reported *after* its dispatch, so the logs cannot
+        # distinguish on-time inputs from one-tick-late inputs in general.
+        def deep_depth(index):
+            return n - index if index is not None and n - index >= 2 else 0
+
+        depth = row['depths'][self.seat]
+        if depth == 0 and type(row.get('total_us')) is int:
+            self.plain_us.append(row['total_us'])
+        observed = depth if depth >= 2 else 0
+        self.deep += observed
+        self.swapped += deep_depth(first[self.seat])
+        if self.finalized > n or deep_depth(first[1 - self.seat]) != observed:
+            self.misses += 1
+
+    def summary(self, polls):
+        return dict(remote_changes=self.remote_changes, passes=self.passes, replayed_ticks=self.ticks,
+                    median_plain_us=median(self.plain_us) if self.plain_us else None,
+                    mean_prior_unconfirmed=round(self.backlog / polls, 3) if polls else None,
+                    deep_ticks=self.deep, model_misses=self.misses,
+                    swapped_deep_ticks=self.swapped if polls and not self.misses else None)
+
+
 class Peer:
     def __init__(self, seat):
         self.seat = seat
@@ -54,6 +112,7 @@ class Peer:
             self.current.setdefault('round', 1)
             self.data['rounds'].append(self.current)
             self.recent.clear()
+            self.pressure = Pressure(self.seat)
         elif event == 'replay_uncapped' and self.current:
             self.current['uncapped_loop'] = row['loop']
         elif event == 'network_tick' and self.current:
@@ -64,7 +123,7 @@ class Peer:
             self.recent.append(subset(row, 'index frame native_frame depths submitted'))
         elif event == 'network_corrected' and self.current:
             depth = len(row['applied'])
-            for key in ('stage_us', 'restore_us', 'update_us', 'validated_us'):
+            for key in ('stage_us', 'restore_us', 'tick_us', 'update_us', 'validated_us'):
                 if depth and type(row.get(key)) is int:
                     self.cost[key] += row[key]
                     self.samples[key] += depth
@@ -84,6 +143,8 @@ class Peer:
                 self.data['stop'] = subset(row, 'frame reason')
         elif event == 'replay_end':
             self.data['end'] = row['result']
+        if self.current:
+            self.pressure.observe(row)
 
     def finish(self):
         if self.current is None:
@@ -91,6 +152,7 @@ class Peer:
         self.current.update(depths=dict(self.depths), polls=sum(self.depths.values()),
                             corrections=sum(n for d, n in self.depths.items() if d > 0),
                             per_corrected_tick={k: round(v / self.samples[k], 2) for k, v in self.cost.items()})
+        self.current['pressure'] = self.pressure.summary(self.current['polls'])
         if self.intervals:
             times = sorted(self.intervals)
             n = len(times)
@@ -201,6 +263,13 @@ def display(report):
             print(f"  R{info['round']} {info.get('hz', '-')} Hz  p95 {info.get('p95_us', '-')} us"
                   f"  corrections {info['corrections']}/{info['polls']}"
                   f"  stage {info['per_corrected_tick'].get('stage_us', '-')} us/tick")
+            p = info['pressure']
+            swap = p['swapped_deep_ticks']
+            print(f"    replayed {p['replayed_ticks']} ticks in {p['passes']} passes"
+                  f"  remote changes {p['remote_changes']}  prior unconfirmed {p['mean_prior_unconfirmed']}"
+                  f"  ticks at depth >=2 {p['deep_ticks']}  swapped {swap if swap is not None else 'n/a'}")
+            if p['median_plain_us'] is not None:
+                print(f"    median pre-update without rewind {p['median_plain_us']} us")
         for field in ('read_error', 'checkpoint_diagnostic', 'first_error', 'stop', 'launcher_error'):
             if peer.get(field):
                 print(f'  {field}: {peer[field]}')

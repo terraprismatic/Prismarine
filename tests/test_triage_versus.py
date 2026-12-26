@@ -6,7 +6,8 @@ import tempfile
 import unittest
 import zipfile
 
-triage = runpy.run_path(str(Path(__file__).parents[1] / 'scripts/triage-versus.py'))['triage']
+diagnostics = runpy.run_path(str(Path(__file__).parents[1] / 'scripts/triage-versus.py'))
+triage = diagnostics['triage']
 KEY = '123456789abcdef0'
 
 
@@ -19,6 +20,49 @@ def rows(seat):
             dict(event='network_complete', matched=2,
                  worlds=[dict(frame=92, inputs=[1, 2], players=[[0]*4]*2)]),
             dict(event='replay_end', result={'Ok': None})]
+
+
+class Pressure(unittest.TestCase):
+    def observe(self, seat, depths):
+        peer = diagnostics['Peer'](seat)
+        peer.observe(dict(event='network_start'))
+        for n in range(4):
+            peer.observe(dict(event='network_tick', index=n, depths=[0, 0], worlds=[], total_us=10*n))
+        peer.observe(dict(event='network_corrected', applied=[[1, 2]] * depths[seat]))
+        peer.observe(dict(event='network_tick', index=4, depths=depths, total_us=1000,
+                          worlds=[dict(inputs=w) for w in ([1, 0], [1, 2], [2, 3])]))
+        # A speculative correction beyond the winning input still costs time.
+        peer.observe(dict(event='network_corrected', applied=[[0, 0], [0, 0]]))
+        peer.observe(dict(event='confirmed_knockout', worlds=[dict(inputs=[2, 3])]))
+        peer.observe(dict(event='network_start', round=2))
+        peer.finish()
+        first, second = peer.data['rounds']
+        self.assertEqual(second['pressure']['replayed_ticks'], 0)
+        self.assertIsNone(second['pressure']['mean_prior_unconfirmed'])
+        return first['pressure']
+
+    def test_earliest_transition_per_batch_and_terminal_pass(self):
+        for seat in (0, 1):
+            p = self.observe(seat, [3, 4])
+            self.assertEqual(p['remote_changes'], 2)
+            self.assertEqual(p['passes'], 2)
+            self.assertEqual(p['replayed_ticks'], 5 + seat)
+            self.assertEqual(p['deep_ticks'], 3 + seat)
+            self.assertEqual(p['swapped_deep_ticks'], 4 - seat)
+            self.assertEqual(p['mean_prior_unconfirmed'], 1.4)
+            self.assertEqual(p['median_plain_us'], 15)
+
+    def test_disagreement_suppresses_counterfactual(self):
+        p = self.observe(0, [2, 4])
+        self.assertEqual(p['model_misses'], 1)
+        self.assertIsNone(p['swapped_deep_ticks'])
+
+    def test_one_tick_change_is_ambiguous(self):
+        for depth in (0, 1):
+            p = diagnostics['Pressure'](0)
+            p.observe(dict(event='network_tick', index=1, depths=[depth, 0],
+                           worlds=[dict(inputs=[1, 1])]))
+            self.assertEqual(p.summary(1)['swapped_deep_ticks'], 0)
 
 
 class Timeout(unittest.TestCase):
@@ -80,13 +124,14 @@ class Triage(unittest.TestCase):
         return triage(self.archive(self.path, [self.host, self.guest]))
 
     def test_complete(self):
-        self.host.insert(2, dict(event='network_corrected', applied=[[], []], stage_us=9))
+        self.host.insert(2, dict(event='network_corrected', applied=[[], []], stage_us=9, tick_us=15))
         r = self.report()
         self.assertEqual(r['category'], 'success')
         self.assertEqual(r['rounds'][0]['matching_prefix'], 2)
         host = r['peers']['host']
         self.assertEqual(host['adapter'], 'a'*64)
         self.assertEqual(host['rounds'][0]['per_corrected_tick']['stage_us'], 4.5)
+        self.assertEqual(host['rounds'][0]['per_corrected_tick']['tick_us'], 7.5)
 
     def test_separate_builds(self):
         a = self.archive(self.path, [self.host])

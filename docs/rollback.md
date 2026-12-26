@@ -19,6 +19,45 @@ Timing fields are independent sums divided by the number of applied ticks
 in corrections logging that field. Do not add overlapping timers. Compare
 only like workloads. Pacing uses positive poll intervals after the first poll.
 
+### Compare rollback pressure between seats
+
+`triage-versus.py` reports per-seat `pressure` for each round. Count actual
+passes and replayed ticks from `network_corrected.applied`, not just tick
+histograms: a correction can precede the final result instead of another
+`network_tick`. Replaying the same index twice counts twice. Remote changes
+count transitions of the opposing player's finalized mask from initial neutral,
+not the number of changed bits or how many packets arrived.
+
+At poll index `n`, subtract the cumulative number of finalized worlds through
+that poll from `n` to count **prior** updates still unconfirmed. This is a local
+backlog, not one-way latency or proof of a clock lead. `median_plain_us` is
+`network_tick.total_us` on polls without rewinds, including bridge waits and
+checkpoint work but excluding the following game update and draw.
+
+For the input swap, keep the recorded world batches fixed. With repeat-last
+prediction the first mask change at zero-based index `i` in a new batch
+requires replaying `n - i` updates. Compare only depths of two or more:
+the current update cannot have a finalized world until a later poll, so a
+one-tick correction is indistinguishable from an on-time change in compact
+world batches alone. Exclude result polls, whose worlds stop at the winning
+input even if the game corrected later predictions. `swapped_deep_ticks`
+substitutes the local mask stream for the remote one on that schedule. It is
+withheld if the actual remote stream fails to reproduce a recorded multi-tick
+depth (`model_misses`). This is an input-only comparison, not a prediction of
+wall-clock performance or gameplay after swapping characters.
+
+In the 11 `5fa9ddd0-arena` pairs the higher-work seat was guest eight times,
+host three times, including both directions in Ran mirrors. All regular
+multi-tick depths were reproduced; holding confirmation schedules fixed,
+swapping streams never reversed the higher-work seat. In Hisami/Biten
+`6e92af4339e294f8` host/guest logged 2,150/13,187 replayed ticks, of which
+1,526/12,553 were regular multi-tick work, versus 2,020/11,972 modeled after
+the swap. The guest's larger backlog persisted across all three rounds.
+Across each pair's non-rewind polls the seat replaying more ticks also had
+the lower median `total_us`. This implicates relative timing more than input
+frequency; these logs alone cannot separate network asymmetry, machine speed
+and pacing. Repeat the same picks and delay with host and guest reversed.
+
 ## Native replay batches
 
 ```powershell
