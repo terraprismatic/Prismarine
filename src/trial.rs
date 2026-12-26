@@ -276,6 +276,7 @@ impl Trial {
     ) -> Result<()> {
         let local = winner == u8::from(self.role == Role::Guest);
         let mut inputs = Vec::new();
+        let mut final_mask = 0;
         for i in 0..VICTORY_TICKS {
             let Request::Victory(n, input) = read(stream).await? else {
                 return Err("Missing victory input".into());
@@ -296,13 +297,19 @@ impl Trial {
                 }
             };
             inputs.push(mask);
-            send(stream, &mask).await?;
+            if i == VICTORY_TICKS - 1 {
+                final_mask = mask;
+            } else {
+                send(stream, &mask).await?;
+            }
         }
+        // Both launchers send Finished before waiting for the peer. The native
+        // game must not advance past the last victory tick until they agree.
         if !matches!(exchange(room,Note::Finished(score,inputs.clone())).await?,Note::Finished(s,peer) if s==score && peer==inputs)
         {
             return Err("Post-KO movement mismatch".into());
         }
-        Ok(())
+        send(stream, &final_mask).await
     }
 
     // The two native menus run in lockstep. Buffer a little over one-way
@@ -1011,8 +1018,8 @@ mod integration {
     async fn temporary_desync_does_not_interrupt_rounds() -> Result<()> {
         simulate_match(ROUND_LIMIT, true).await
     }
-    async fn simulate_match(ticks: usize, inject: bool) -> Result<()> {
-        let manifest = Manifest {
+    fn manifest() -> Result<Manifest> {
+        Ok(Manifest {
             protocol: PROTOCOL_REVISION,
             simulation: SIMULATION_REVISION,
             executable: serde_json::from_str(
@@ -1022,8 +1029,54 @@ mod integration {
             patch_engine: None,
             patch_settings: Fingerprint([2; 32]),
             patches: vec![],
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn victory_mismatch_withholds_final_mask() -> Result<()> {
+        let (mut host, mut peer) = local_rooms(&manifest()?).await?;
+        let (trial, _) = tokio::try_join!(
+            Trial::prepare(&mut host, Role::Host, [3; 32], Some(1), ROUND_LIMIT, false, Pick::DEFAULTS[0]),
+            Trial::prepare(&mut peer, Role::Guest, [3; 32], None, ROUND_LIMIT, false, Pick::DEFAULTS[1]),
+        )?;
+        let mut score = Score::default();
+        score.award(0)?;
+        score.award(0)?;
+        let mut client = TcpStream::connect(trial.listener.local_addr()?).await?;
+        let (mut server, _) = trial.listener.accept().await?;
+        let launcher = async {
+            let result = trial.victory(&mut host, &mut server, 0, score).await;
+            drop(server);
+            assert_eq!(result.unwrap_err().to_string(), "Post-KO movement mismatch");
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         };
-        let (mut a, mut b) = local_rooms(&manifest).await?;
+        let native = async {
+            for i in 0..VICTORY_TICKS {
+                send(&mut client, &Request::Victory(i, 64)).await?;
+                if i < VICTORY_TICKS - 1 {
+                    assert_eq!(read::<u8>(&mut client).await?, 64);
+                }
+            }
+            assert_eq!(timeout(SETUP, client.read(&mut [0; 1])).await??, 0);
+            Ok(())
+        };
+        let remote = async {
+            for i in 0..VICTORY_TICKS {
+                let packet = timeout(SETUP, peer.trial_messages().recv()).await?.ok_or("Missing victory note")?;
+                assert!(matches!(serde_json::from_slice(&packet)?, Note::Victory(n, 64) if n == i));
+            }
+            let mut mismatched = vec![64; usize::from(VICTORY_TICKS)];
+            *mismatched.last_mut().unwrap() = 128;
+            let finished = exchange(&mut peer, Note::Finished(score, mismatched)).await?;
+            assert!(matches!(finished, Note::Finished(s, inputs) if s == score && inputs == vec![64; usize::from(VICTORY_TICKS)]));
+            Ok(())
+        };
+        tokio::try_join!(launcher, native, remote)?;
+        Ok(())
+    }
+
+    async fn simulate_match(ticks: usize, inject: bool) -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
         let (mut host, mut guest) = tokio::try_join!(
             Trial::prepare(
                 &mut a,
