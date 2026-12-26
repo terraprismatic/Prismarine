@@ -24,7 +24,7 @@ use tokio_tungstenite::{
 };
 
 const SERVICE: &str = "wss://relay.magic-wormhole.io/v1";
-const APP: &str = "github.com/terraprismatic/Prism/versus-v1";
+const APP: &str = "github.com/terraprismatic/Prismarine/versus-v1";
 const BAD_CODE: &str = "Paste the complete code from your friend.";
 const OFFLINE: &str = "Could not reach the room service. Check your connection and retry.";
 const ENDED: &str = "This room is unavailable. Ask the host for a new code.";
@@ -191,7 +191,7 @@ impl Mailbox {
         progress: &impl Fn(Progress),
         deadlines: &[Duration],
     ) -> Result<ConnectedRoom> {
-        let stun = std::env::var("PRISM_STUN_URL")
+        let stun = std::env::var("PRISMARINE_STUN_URL")
             .unwrap_or_else(|_| "stun:stun.l.google.com:19302".into());
         for (index, &deadline) in deadlines.iter().enumerate() {
             progress(Progress::Stage(match index {
@@ -260,7 +260,7 @@ impl Mailbox {
                 return Ok(room);
             }
         }
-        Err("Could not establish a direct WebRTC connection after three attempts. Check both Prism build IDs and whether either network blocks UDP.".into())
+        Err("Could not establish a direct WebRTC connection after three attempts. Check both Prismarine build IDs and whether either network blocks UDP.".into())
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -285,7 +285,7 @@ pub async fn connect(
     } else {
         Role::Host
     };
-    if let Ok(url) = std::env::var("PRISM_SIGNAL_URL") {
+    if let Ok(url) = std::env::var("PRISMARINE_SIGNAL_URL") {
         let invite = if let Some(code) = guest_code {
             Invite::parse(code)?
         } else {

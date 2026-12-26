@@ -3100,7 +3100,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "prism-netplay"
+name = "prismarine-netplay"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -3115,8 +3115,8 @@ dependencies = [
  "hex",
  "hmac",
  "json5",
- "prism-rollback",
- "prism-th19",
+ "prismarine-rollback",
+ "prismarine-th19",
  "rand 0.9.5",
  "rfd",
  "serde",
@@ -3133,7 +3133,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "prism-rollback"
+name = "prismarine-rollback"
 version = "0.1.0"
 dependencies = [
  "bincode",
@@ -3143,12 +3143,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "prism-th19"
+name = "prismarine-th19"
 version = "0.1.0"
 dependencies = [
  "bincode",
  "ggrs",
- "prism-rollback",
+ "prismarine-rollback",
  "serde",
  "serde_json",
  "sha2",

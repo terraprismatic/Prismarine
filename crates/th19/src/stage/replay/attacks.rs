@@ -535,9 +535,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "set PRISM_TH19 to a stock standalone v1.10c directory"]
+    #[ignore = "set PRISMARINE_TH19 to a stock standalone v1.10c directory"]
     fn ecl_1037_factories_match_the_native_roster() {
-        let folder = std::path::PathBuf::from(std::env::var_os("PRISM_TH19").unwrap());
+        let folder = std::path::PathBuf::from(std::env::var_os("PRISMARINE_TH19").unwrap());
         let image = std::fs::read(folder.join("th19.exe")).unwrap();
         crate::layout::verify_image(&image).unwrap();
         // Standalone v1.10c only. Image base 0x400000, RVA minus file

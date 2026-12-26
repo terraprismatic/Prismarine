@@ -66,7 +66,7 @@ mod probe {
     // The 32-bit thcrap plugin ABI uses stdcall for this initialization export.
     #[unsafe(no_mangle)]
     pub extern "system" fn thcrap_plugin_init() -> i32 {
-        let Some(path) = std::env::var_os("PRISM_TH19_PROBE_REPORT") else {
+        let Some(path) = std::env::var_os("PRISMARINE_TH19_PROBE_REPORT") else {
             return 1;
         };
         if !PathBuf::from(&path).is_absolute() {
@@ -82,12 +82,12 @@ mod probe {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn prism_mod_post_init(_parameter: *mut c_void) {
+    pub extern "C" fn prismarine_mod_post_init(_parameter: *mut c_void) {
         report(json!({ "event": "patches_loaded" }));
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn BP_prism_versus_setup(
+    pub extern "C" fn BP_prismarine_versus_setup(
         _registers: *mut c_void,
         _breakpoint: *mut c_void,
     ) -> usize {
@@ -96,7 +96,7 @@ mod probe {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn BP_prism_input_tick(
+    pub extern "C" fn BP_prismarine_input_tick(
         _registers: *mut c_void,
         _breakpoint: *mut c_void,
     ) -> usize {

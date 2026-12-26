@@ -65,7 +65,7 @@ pub(crate) fn tracing_storage() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     tracing_damage()
         && *ENABLED.get_or_init(|| {
-            std::env::var_os("PRISM_STORAGE_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+            std::env::var_os("PRISMARINE_STORAGE_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
         })
 }
 
@@ -297,7 +297,7 @@ pub(crate) fn initialize() -> bool {
             free: std::mem::transmute::<usize, Free>(base + layout::FREE.target),
         }
     };
-    if let Ok(config) = std::env::var("PRISM_MATCH_RULES") {
+    if let Ok(config) = std::env::var("PRISMARINE_MATCH_RULES") {
         let Ok(rules) = serde_json::from_str::<Rules>(&config) else {
             return false;
         };
@@ -305,7 +305,7 @@ pub(crate) fn initialize() -> bool {
             return false;
         }
     }
-    if std::env::var_os("PRISM_STAGE_TRIAL").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    if std::env::var_os("PRISMARINE_STAGE_TRIAL").as_deref() == Some(std::ffi::OsStr::new("1")) {
         TRACKED.get_or_init(|| Mutex::new(Allocations::default()));
     }
     CALLS.set(native).is_ok()
@@ -345,7 +345,7 @@ unsafe extern "system" {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "thiscall" fn prism_run_update(app: *mut c_void) -> i32 {
+pub unsafe extern "thiscall" fn prismarine_run_update(app: *mut c_void) -> i32 {
     let Some(native) = CALLS.get() else { return 0 };
     #[cfg(feature = "enemy-arena")]
     lab::round_trace::before_update();
@@ -486,7 +486,7 @@ fn observe_update(base: usize, app: usize, step: impl FnOnce() -> i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn prism_run_draw() -> i32 {
+pub unsafe extern "C" fn prismarine_run_draw() -> i32 {
     let Some(native) = CALLS.get() else { return 0 };
     #[cfg(feature = "trial-replay")]
     lab::round_trace::sample(native.base, "before_draw");
@@ -501,7 +501,7 @@ pub unsafe extern "C" fn prism_run_draw() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn prism_allocate(size: usize) -> *mut c_void {
+pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
     let Some(native) = CALLS.get() else {
         return std::ptr::null_mut();
     };
@@ -612,7 +612,7 @@ pub unsafe extern "C" fn prism_allocate(size: usize) -> *mut c_void {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn prism_free(address: *mut c_void) {
+pub unsafe extern "C" fn prismarine_free(address: *mut c_void) {
     let Some(native) = CALLS.get() else { return };
     if !address.is_null() {
         if let Some(registry) = TRACKED.get() {
@@ -710,7 +710,7 @@ pub(crate) fn damage_boundary(phase: &str, round: u8) {
 pub(crate) fn reclaim_damage(round: u8, history_dropped: bool) -> Result<(), &'static str> {
     lab::damage_trace::end_victory(round);
     if !tracing_damage()
-        || std::env::var_os("PRISM_DAMAGE_RECLAIM").as_deref() != Some(std::ffi::OsStr::new("1"))
+        || std::env::var_os("PRISMARINE_DAMAGE_RECLAIM").as_deref() != Some(std::ffi::OsStr::new("1"))
     {
         return Ok(());
     }

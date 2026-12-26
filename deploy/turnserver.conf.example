@@ -14,6 +14,6 @@ no-multicast-peers
 # external-ip=PUBLIC_IP/PRIVATE_IP
 
 # Example signaling server environment:
-# PRISM_STUN_URL=stun:turn.example.com:3478
-# PRISM_TURN_URLS=turn:turn.example.com:3478?transport=udp
-# PRISM_TURN_SECRET must match static-auth-secret above.
+# PRISMARINE_STUN_URL=stun:turn.example.com:3478
+# PRISMARINE_TURN_URLS=turn:turn.example.com:3478?transport=udp
+# PRISMARINE_TURN_SECRET must match static-auth-secret above.

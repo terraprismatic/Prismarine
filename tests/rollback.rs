@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use ggrs::{Frame, Message, NonBlockingSocket};
-use prism_netplay::rollback::{Buttons, Rollback, Seat, Simulation, Tick, sync_test};
+use prismarine_netplay::rollback::{Buttons, Rollback, Seat, Simulation, Tick, sync_test};
 
 #[derive(Default)]
 struct Model {
@@ -156,7 +156,7 @@ fn peers_rewind_and_agree_with_late_reordered_and_dropped_input() {
 
 #[test]
 fn delay_uses_peer_latency_and_clamps() {
-    use prism_netplay::rollback::recommended_delay;
+    use prismarine_netplay::rollback::recommended_delay;
     use std::time::Duration;
     for (ms, frames) in [
         (0, 0),
@@ -221,7 +221,7 @@ fn supports_each_delay_and_live_changes_with_different_peer_settings() {
 
 #[test]
 fn long_ack_history_does_not_expand_the_game_prediction_ring() {
-    use prism_netplay::rollback::MAX_PREDICTION;
+    use prismarine_netplay::rollback::MAX_PREDICTION;
     let link = Arc::new(Mutex::new(Link::default()));
     let peer = |seat, id| {
         Rollback::start(

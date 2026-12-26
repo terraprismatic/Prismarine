@@ -4,9 +4,9 @@
 //! A separate authenticated loopback stream serves the local Steam adapter.
 use crate::rooms::{ConnectedRoom, Role};
 use bincode::Options;
-use prism_rollback::{Rollback, Seat, Tick, recommended_delay};
-use prism_th19::bridge::{MOVEMENT, Selection, VICTORY_TICKS};
-use prism_th19::{
+use prismarine_rollback::{Rollback, Seat, Tick, recommended_delay};
+use prismarine_th19::bridge::{MOVEMENT, Selection, VICTORY_TICKS};
+use prismarine_th19::{
     bridge::{Digest, LIMIT, Pick, ROUND_LIMIT, Request, Score, TEST_TICKS, VERSION, WorldCheck},
     simulation::{Timeline, from_native},
     versus::Rules,
@@ -112,7 +112,7 @@ impl Trial {
         let ping_us = room.ping.as_micros().try_into()?;
         let proposal = requested.unwrap_or_else(|| recommended_delay(room.ping));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let strict = !human || ticks != ROUND_LIMIT || std::env::var_os("PRISM_STRICT").is_some();
+        let strict = !human || ticks != ROUND_LIMIT || std::env::var_os("PRISMARINE_STRICT").is_some();
         let remote = exchange(
             room,
             Note::Setup {
@@ -382,7 +382,7 @@ impl Trial {
         let playback = !self.human
             && self.ticks == ROUND_LIMIT
             && self.delay == 0
-            && std::env::var_os("PRISM_TRIAL_REPLAY").is_some();
+            && std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_some();
         let Request::Seed(seed) = read(stream).await? else {
             return Err("Missing round seed".into());
         };
@@ -871,7 +871,7 @@ pub async fn local_rooms(
 mod integration {
     use super::*;
     use crate::compatibility::{Fingerprint, Manifest, PROTOCOL_REVISION, SIMULATION_REVISION};
-    use prism_th19::bridge::Decision;
+    use prismarine_th19::bridge::Decision;
     async fn client(trial: &Trial, seat: usize) -> Result<()> {
         let mut stream = TcpStream::connect(trial.listener.local_addr()?).await?;
         stream.set_nodelay(true)?;

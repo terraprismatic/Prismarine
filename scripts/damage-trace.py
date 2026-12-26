@@ -1,4 +1,4 @@
-"""Attribute first-round damage pressure in a PRISM_DAMAGE_TRACE paired replay."""
+"""Attribute first-round damage pressure in a PRISMARINE_DAMAGE_TRACE paired replay."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -431,7 +431,7 @@ if __name__ == "__main__":
     parser.add_argument("--pressure", action="store_true",
                         help="reconstruct inline occupancy (requires inline retirement probes)")
     parser.add_argument("--collisions", action="store_true",
-                        help="show heap shot geometry tests from PRISM_DAMAGE_COLLISION")
+                        help="show heap shot geometry tests from PRISMARINE_DAMAGE_COLLISION")
     args = parser.parse_args()
     audit = json.loads(args.index.read_text(encoding="utf8"))["damage_records"]
     hits = {}

@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn live_inputs_are_confirmed_at_the_selected_delay() {
         const N: usize = 300;
-        for delay in 0..=prism_rollback::MAX_DELAY {
+        for delay in 0..=prismarine_rollback::MAX_DELAY {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = listener.local_addr().unwrap().port();
             let run = move |listener: Option<TcpListener>| -> Result<usize> {

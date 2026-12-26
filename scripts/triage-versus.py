@@ -22,7 +22,7 @@ def session(path, key):
             return {}
         text = archive.read(name).decode('utf8', errors='replace')
     result = {}
-    for field, pattern in [('build', r'Prism build (\S+)'), ('adapter', r'Adapter ([0-9a-fA-F]{64})\b')]:
+    for field, pattern in [('build', r'Prism(?:arine)? build (\S+)'), ('adapter', r'Adapter ([0-9a-fA-F]{64})\b')]:
         match = re.search(pattern, text)
         if match:
             result[field] = match[1]

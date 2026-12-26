@@ -108,9 +108,9 @@ $Loader = (Get-Item -LiteralPath $Loader).FullName
 $Game = (Get-Item -LiteralPath $Game).FullName
 $exe = Join-Path $Game 'th19.exe'
 $mods = Join-Path $Game 'modules'
-$logPath = Join-Path $mods 'prism-lab.jsonl'
+$logPath = Join-Path $mods 'prismarine-lab.jsonl'
 $proxy = Join-Path $Game 'd3d9.dll'
-$plugin = Join-Path $mods 'th19_prism.dll'
+$plugin = Join-Path $mods 'th19_prismarine.dll'
 $hash = 'D374D4B9FEE99052D74B2F1899BB9DFF540E891F205B9434DBB4A04320A39A3C'
 if ((Get-FileHash -LiteralPath $Loader).Hash -ne $hash -or
     (Get-FileHash -LiteralPath $exe).Hash -ne 'fe8b1584420d3c2cca08d66f3ab54d0b7a0b383f18a2eae5b3c9607f67405b72') {
@@ -128,9 +128,9 @@ if ($Mode -eq 'pair' -and $cfg[199] -lt 3) {
 }
 Push-Location -LiteralPath $repo
 try {
-    cargo build --locked --release -p prism-th19 --target i686-pc-windows-msvc --features offline-lab
+    cargo build --locked --release -p prismarine-th19 --target i686-pc-windows-msvc --features offline-lab
     if ($LASTEXITCODE) { throw 'Lab build failed' }
-    $lab = (Get-Item 'target\i686-pc-windows-msvc\release\prism_th19.dll').FullName
+    $lab = (Get-Item 'target\i686-pc-windows-msvc\release\prismarine_th19.dll').FullName
     $pluginHash = (Get-FileHash -LiteralPath $lab).Hash
     $archive = (New-Item -ItemType Directory -Path "target\lab-$Mode-$(Get-Date -Format 'yyyyMMdd-HHmmss')").FullName
 } finally { Pop-Location }
@@ -168,7 +168,7 @@ try {
     }
     $first = $marker
     if ($RoundSeed) { $first += "`nseed=[$($values -join ',')]" }
-    Set-Content -LiteralPath "$mods\prism-lab.txt" -Encoding Ascii -Value $first
+    Set-Content -LiteralPath "$mods\prismarine-lab.txt" -Encoding Ascii -Value $first
     [IO.File]::Copy($Loader, $proxy)
     Start-Process -FilePath "$Steam\steam.exe" -ArgumentList '-applaunch','2400340' -WindowStyle Hidden
     if ($auto) {
@@ -188,7 +188,7 @@ try {
     if ($Mode -eq 'pair') {
         if (!$session.port) { throw 'Missing local host port' }
         $second = $marker.Replace('offline-host','offline-guest').Replace('pair=0,',"pair=$($session.port),")
-        Set-Content -LiteralPath "$mods\prism-lab.txt" -Encoding Ascii -Value $second
+        Set-Content -LiteralPath "$mods\prismarine-lab.txt" -Encoding Ascii -Value $second
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $exe
         $info.WorkingDirectory = $Game
@@ -213,7 +213,7 @@ try {
         Write-Warning "Game still running. Leaving the lab in $Game until it closes."
     } elseif ((Get-Item -LiteralPath $mods).LinkType -or
         (Get-ChildItem -LiteralPath $mods -Force | Where-Object { $_.LinkType -or $_.PSIsContainer -or
-            $_.Name -notin 'cpu-source.jsonl','prism-lab.jsonl','prism-guest.jsonl','prism-lab.txt','th19_prism.dll' }) -or
+            $_.Name -notin 'cpu-source.jsonl','prismarine-lab.jsonl','prismarine-guest.jsonl','prismarine-lab.txt','th19_prismarine.dll' }) -or
         ((Test-Path -LiteralPath $plugin) -and (Get-FileHash -LiteralPath $plugin).Hash -ne $pluginHash) -or
         ((Test-Path -LiteralPath $proxy) -and (Get-FileHash -LiteralPath $proxy).Hash -ne $hash)) {
         throw 'Unexpected files. Lab left in place.'
@@ -223,7 +223,7 @@ try {
         Write-Output $archive
     }
 }
-$logPath = Join-Path $archive 'modules\prism-lab.jsonl'
+$logPath = Join-Path $archive 'modules\prismarine-lab.jsonl'
 Get-Content -LiteralPath $logPath -Tail 2
 if ($null -ne $process.ExitCode -and $process.ExitCode -ne 0) { throw "Lab failed with exit code $($process.ExitCode)" }
 if ($Mode -eq 'cpu') {
@@ -261,7 +261,7 @@ if ($Mode -in 'late','stream') {
     $rows | Measure-Object -Property Depth,Spawns,Removed,DifferentBirthTicks,DifferentEnemyTicks,
         DifferentCombatTicks,Cancelled,LiveDraws,CorrectionUs,ThroughReplayUs -Sum -Minimum -Maximum | Format-Table Property,Count,Sum,Minimum,Maximum
 } elseif ($Mode -eq 'pair') {
-    $guestLog = Join-Path $archive 'modules\prism-guest.jsonl'
+    $guestLog = Join-Path $archive 'modules\prismarine-guest.jsonl'
     if ($guest.ExitCode -ne 0 -or (Get-Content -LiteralPath $guestLog -TotalCount 1 | ConvertFrom-Json).pid -ne $guest.Id) {
         Get-Content -LiteralPath $guestLog -Tail 2
         throw 'Unexpected guest process or guest failure'

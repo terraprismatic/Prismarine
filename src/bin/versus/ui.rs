@@ -1,6 +1,6 @@
 use super::*;
 use eframe::egui::{self, Color32, Frame, RichText, Ui};
-use prism_netplay::compatibility::Fingerprint;
+use prismarine_netplay::compatibility::Fingerprint;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const BG: Color32 = Color32::from_rgb(15, 18, 28);
@@ -18,7 +18,7 @@ pub(super) fn run() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Prism Versus",
+        "Prismarine Versus",
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
@@ -379,7 +379,7 @@ impl Launcher {
                     for (point,color) in [(rect.left_bottom(),MINT),(rect.right_bottom(),LILAC)] {
                         ui.painter().add(egui::Shape::convex_polygon(vec![mid,point,rect.center_bottom()-egui::vec2(0.,6.)],color,egui::Stroke::NONE));
                     }
-                    ui.label(RichText::new("Prism Versus").size(26.).strong());
+                    ui.label(RichText::new("Prismarine Versus").size(26.).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         ui.label(RichText::new("TH19   /   PRIVATE TRIAL").color(SUB).size(12.).strong());
                     });
@@ -399,8 +399,8 @@ impl Launcher {
                         let _=Command::new("explorer.exe").arg("/select,").arg(path).spawn();
                     }
                 } else {
-                    let info = if env::var_os("PRISM_SIGNAL_URL").is_some() {
-                        "Using your configured Prism room server."
+                    let info = if env::var_os("PRISMARINE_SIGNAL_URL").is_some() {
+                        "Using your configured Prismarine room server."
                     } else {
                         "Room setup uses Magic Wormhole. Direct play shares network addresses with your opponent."
                     };

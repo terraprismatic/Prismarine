@@ -1,7 +1,7 @@
 //! TH19 button mapping and input/movement simulation shared with the lab.
 use crate::movement::Sample;
 use ggrs::Frame;
-use prism_rollback::{Buttons, Simulation};
+use prismarine_rollback::{Buttons, Simulation};
 use sha2::{Digest, Sha256};
 
 const NATIVE_BUTTONS: [u16; 8] = [

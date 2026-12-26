@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
-use prism_netplay::compatibility::{Fingerprint, Manifest, Mismatch, PatchIdentity, identify};
-use prism_netplay::installation::{Installation, Profile, profiles};
+use prismarine_netplay::compatibility::{Fingerprint, Manifest, Mismatch, PatchIdentity, identify};
+use prismarine_netplay::installation::{Installation, Profile, profiles};
 
 const V110C: &str = "8918fb39d511c9906ef769c6dd2761e7cb44ded5b7c4c1cd99c8992d12c078e9";
 const V100A: &str = "70bd0434cd6e6c56a43844b26b59682acd45234f0e0d3ff17f56e4b3f059430d";
@@ -33,7 +33,7 @@ fn stock_v110c_cross_play_checks_archives_and_excludes_other_editions() {
     for (local, peer) in [(&steam, &standalone), (&standalone, &steam)] {
         assert_eq!(local.compare(local), Ok(()));
         assert_eq!(local.compare(peer), Ok(()));
-        let listing = prism_netplay::lobby::Listing::new("Peer".into(), peer, Default::default());
+        let listing = prismarine_netplay::lobby::Listing::new("Peer".into(), peer, Default::default());
         assert!(listing.compatible(local));
         let mut changed = peer.clone();
         changed.game_data = Fingerprint([9; 32]);
@@ -228,7 +228,7 @@ fn put(root: &Path, relative: &str, contents: &[u8]) {
 #[test]
 fn peers_before_the_neutral_start_barrier_are_incompatible() {
     let mut current = sample();
-    current.protocol = prism_netplay::compatibility::PROTOCOL_REVISION;
+    current.protocol = prismarine_netplay::compatibility::PROTOCOL_REVISION;
     let mut previous = current.clone();
     previous.protocol = 2;
     assert!(matches!(

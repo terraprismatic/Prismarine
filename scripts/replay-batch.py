@@ -13,20 +13,20 @@ import time
 trial = runpy.run_path(str(Path(__file__).with_name('replay-trial.py')))
 diagnostics = runpy.run_path(str(Path(__file__).with_name('triage-versus.py')))
 
-ARENA = dict(PRISM_ENEMY_ARENA='1', PRISM_ENEMY_CAPACITY='512')
-PRESSURE = dict(PRISM_DAMAGE_TRACE='1', PRISM_DAMAGE_REMATCH='1',
-                PRISM_STORAGE_TRACE='1', PRISM_DAMAGE_COLLISION='1')
-STRESS = dict(PRESSURE, PRISM_DAMAGE_ARENA='1', PRISM_DAMAGE_CAPACITY='32',
-              PRISM_DAMAGE_RECLAIM='1', PRISM_DAMAGE_TIMERS='1',
-              PRISM_DAMAGE_RECONSTRUCT='13910', PRISM_DAMAGE_REWIND='13922')
+ARENA = dict(PRISMARINE_ENEMY_ARENA='1', PRISMARINE_ENEMY_CAPACITY='512')
+PRESSURE = dict(PRISMARINE_DAMAGE_TRACE='1', PRISMARINE_DAMAGE_REMATCH='1',
+                PRISMARINE_STORAGE_TRACE='1', PRISMARINE_DAMAGE_COLLISION='1')
+STRESS = dict(PRESSURE, PRISMARINE_DAMAGE_ARENA='1', PRISMARINE_DAMAGE_CAPACITY='32',
+              PRISMARINE_DAMAGE_RECLAIM='1', PRISMARINE_DAMAGE_TIMERS='1',
+              PRISMARINE_DAMAGE_RECONSTRUCT='13910', PRISMARINE_DAMAGE_REWIND='13922')
 PROFILES = {
     'native': ('native', {}),
     'arena': ('native', ARENA),
-    'arena128': ('native', dict(ARENA, PRISM_ENEMY_CAPACITY='128')),
+    'arena128': ('native', dict(ARENA, PRISMARINE_ENEMY_CAPACITY='128')),
     'pressure-native': ('pressure-native', PRESSURE),
     'pressure-damage': ('pressure-native', STRESS),
     'pressure': ('pressure-native', {**STRESS, **ARENA}),
-    'pressure128': ('pressure-native', {**STRESS, **ARENA, 'PRISM_ENEMY_CAPACITY': '128'}),
+    'pressure128': ('pressure-native', {**STRESS, **ARENA, 'PRISMARINE_ENEMY_CAPACITY': '128'}),
 }
 
 

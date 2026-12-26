@@ -70,7 +70,7 @@ class Triage(unittest.TestCase):
 
     def archive(self, path, peers, build='test'):
         with zipfile.ZipFile(path, 'w') as z:
-            z.writestr(KEY+'-session.txt', f'Prism build {build}\nAdapter '+ 'a'*64)
+            z.writestr(KEY+'-session.txt', f'Prismarine build {build}\nAdapter '+ 'a'*64)
             for peer in peers:
                 name = KEY+'-match-'+peer[0]['role']+'.jsonl.gz'
                 z.writestr(name, gzip.compress(''.join(json.dumps(r)+'\n' for r in peer).encode()))

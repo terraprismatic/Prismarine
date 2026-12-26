@@ -65,8 +65,8 @@ fn damage_rewinds(index: usize) -> Result<usize> {
             Err(_) => Err("invalid damage rewind index"),
         };
         Ok([
-            read("PRISM_DAMAGE_REWIND")?,
-            read("PRISM_DAMAGE_RECONSTRUCT")?,
+            read("PRISMARINE_DAMAGE_REWIND")?,
+            read("PRISMARINE_DAMAGE_RECONSTRUCT")?,
         ])
     }))?;
     match (hits == Some(index), births == Some(index)) {
@@ -93,7 +93,7 @@ fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
     }
     static DATA: std::sync::OnceLock<Vec<Recording>> = std::sync::OnceLock::new();
     let data = DATA.get_or_init(|| {
-        let Some(path) = std::env::var_os("PRISM_TRIAL_REPLAY") else {
+        let Some(path) = std::env::var_os("PRISMARINE_TRIAL_REPLAY") else {
             return vec![];
         };
         let rounds: Vec<Recording> = std::fs::read(path)
@@ -242,7 +242,7 @@ pub(crate) fn parse_marker(text: &str) -> Option<Config<'_>> {
             config.bridge = Some((port, u128::from_str_radix(key, 16).ok()?));
         } else if let Some(raw) = line.strip_prefix("delay=") {
             let delay = raw.parse::<u8>().ok()?;
-            if delay > prism_rollback::MAX_DELAY || config.delay.replace(delay).is_some() {
+            if delay > prismarine_rollback::MAX_DELAY || config.delay.replace(delay).is_some() {
                 return None;
             }
         } else if let Some(raw) = line.strip_prefix("seed=") {
@@ -513,7 +513,7 @@ pub(crate) fn victory(base: usize, settings: Settings) -> [u32; 2] {
             report(json!({"event":"match_complete","score":score}));
             #[cfg(feature = "trial-replay")]
             if archived_round(settings, 1).is_some()
-                && let Ok(mode) = std::env::var("PRISM_POST_MATCH")
+                && let Ok(mode) = std::env::var("PRISMARINE_POST_MATCH")
             {
                 let probe = match mode.as_str() {
                     "neutral" => ResultProbe::Neutral,
@@ -868,7 +868,7 @@ impl Run {
             #[cfg(feature = "trial-replay")]
             UNCAPPED.set(archived.map(|_| false));
             let delay = usize::from(settings.delay.unwrap_or_else(|| {
-                prism_rollback::recommended_delay(std::time::Duration::from_millis(BASE_RTT_MS))
+                prismarine_rollback::recommended_delay(std::time::Duration::from_millis(BASE_RTT_MS))
             }));
             if settings.seed.is_some() && START.get().copied() != settings.seed {
                 return Err("missed round seed boundary");

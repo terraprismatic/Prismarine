@@ -140,9 +140,9 @@ pub struct Manifest {
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Mismatch {
-    #[error("Prism protocol versions differ ({local} and {remote}).")]
+    #[error("Prismarine protocol versions differ ({local} and {remote}).")]
     Protocol { local: u16, remote: u16 },
-    #[error("Prism simulation revisions differ ({local} and {remote}).")]
+    #[error("Prismarine simulation revisions differ ({local} and {remote}).")]
     Simulation { local: u16, remote: u16 },
     #[error("Touhou 19 builds differ ({local} and {remote}).")]
     GameBuild { local: String, remote: String },

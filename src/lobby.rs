@@ -1,5 +1,5 @@
 //! Public summaries are untrusted until the peers confirm over WebRTC.
-use prism_th19::versus::Rules;
+use prismarine_th19::versus::Rules;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

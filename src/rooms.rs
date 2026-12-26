@@ -7,7 +7,7 @@ use std::time::Duration;
 use bincode::Options;
 use futures_util::{SinkExt, StreamExt};
 use ggrs::{Message, NonBlockingSocket};
-use prism_rollback::{MAX_INPUT_PACKET, packet_codec};
+use prismarine_rollback::{MAX_INPUT_PACKET, packet_codec};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{
@@ -26,7 +26,7 @@ use webrtc::stats::StatsReportType;
 
 use crate::compatibility::{Manifest, Mismatch};
 use crate::lobby::{self, Entry, Listing, RoomPlan};
-use prism_th19::versus::{FULL_ROSTER, Rules};
+use prismarine_th19::versus::{FULL_ROSTER, Rules};
 use std::time::Instant;
 
 pub const DEFAULT_SIGNAL_URL: &str = "ws://127.0.0.1:7341/v1/signal";
@@ -146,7 +146,7 @@ pub enum RoomError {
     Timeout(&'static str),
 }
 
-use prism_th19::versus::MatchCheck;
+use prismarine_th19::versus::MatchCheck;
 pub struct ConnectedRoom {
     control: Arc<webrtc::data_channel::RTCDataChannel>,
     messages: mpsc::Receiver<Vec<u8>>,
@@ -431,7 +431,7 @@ async fn connect_peer(
     let attach = move |channel: Arc<RTCDataChannel>| {
         let opened = opened.clone();
         match channel.label() {
-            "prism-control"
+            "prismarine-control"
                 if channel.ordered()
                     && channel.max_retransmits().is_none()
                     && channel.max_packet_lifetime().is_none() =>
@@ -446,7 +446,7 @@ async fn connect_peer(
                     })
                 }));
             }
-            "prism-input"
+            "prismarine-input"
                 if !channel.ordered()
                     && channel.max_retransmits() == Some(0)
                     && channel.max_packet_lifetime().is_none() =>
@@ -479,13 +479,13 @@ async fn connect_peer(
         Role::Host => {
             attach(
                 connection
-                    .create_data_channel("prism-control", None)
+                    .create_data_channel("prismarine-control", None)
                     .await?,
             );
             attach(
                 connection
                     .create_data_channel(
-                        "prism-input",
+                        "prismarine-input",
                         Some(RTCDataChannelInit {
                             ordered: Some(false),
                             max_retransmits: Some(0),
@@ -522,7 +522,7 @@ async fn connect_peer(
         } else {
             CONNECT_WAIT
         },
-        "WebRTC channels did not open. Check both Prism build IDs and your connection.",
+        "WebRTC channels did not open. Check both Prismarine build IDs and your connection.",
         async {
             let mut control = None;
             let mut game = None;
@@ -532,7 +532,7 @@ async fn connect_peer(
                     .await
                     .flatten()
                     .ok_or_else(|| RoomError::Protocol("Invalid WebRTC channel.".into()))?;
-                if channel.label() == "prism-control" {
+                if channel.label() == "prismarine-control" {
                     control = Some(channel);
                 } else {
                     game = Some(channel);
@@ -905,7 +905,7 @@ mod tests {
                     net: Arc::new(Net::new(None)),
                 }),
             }],
-            realm: "prism.test".to_owned(),
+            realm: "prismarine.test".to_owned(),
             auth_handler: Arc::new(EphemeralAuth(secret.clone())),
             channel_bind_timeout: Duration::from_secs(30),
             alloc_close_notify: None,

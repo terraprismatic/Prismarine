@@ -98,7 +98,7 @@ impl Reference {
         ];
         report(
             json!({"event":"scope_benchmark","cases":got.len(),"changes":differences,
-            "vanilla_us":self.micros,"prism_us":micros,"hits":self.stock.iter().filter(|&&a| a!=0).count(),
+            "vanilla_us":self.micros,"prismarine_us":micros,"hits":self.stock.iter().filter(|&&a| a!=0).count(),
             "alternating_vs_uniform":witness}),
         );
         if differences != 0 {

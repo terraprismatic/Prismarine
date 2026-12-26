@@ -3,13 +3,13 @@ members = ["crates/th19", "crates/rollback"]
 resolver = "3"
 
 [package]
-name = "prism-netplay"
+name = "prismarine-netplay"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT"
 description = "Rollback netplay tooling for Touhou 19"
-default-run = "prism-netplay"
+default-run = "prismarine-netplay"
 
 [dependencies]
 flate2 = "1"
@@ -23,8 +23,8 @@ ggrs = "0.13"
 hex = "0.4"
 hmac = "0.12"
 json5 = "0.4"
-prism-th19 = { path = "crates/th19", features = ["simulation"] }
-prism-rollback = { path = "crates/rollback" }
+prismarine-th19 = { path = "crates/th19", features = ["simulation"] }
+prismarine-rollback = { path = "crates/rollback" }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

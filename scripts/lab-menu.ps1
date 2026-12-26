@@ -5,7 +5,7 @@ $games = @(Get-Process -Name th19)
 if ($games.Count -ne 1) { throw 'Open exactly one game for the offline lab' }
 $game = $games[0]
 $folder = Split-Path -Parent $game.Path
-$log = Get-Item -LiteralPath (Join-Path $folder 'modules\prism-lab.jsonl')
+$log = Get-Item -LiteralPath (Join-Path $folder 'modules\prismarine-lab.jsonl')
 $session = Get-Content -LiteralPath $log.FullName -TotalCount 1 | ConvertFrom-Json
 if ($session.event -ne 'offline_lab_loaded' -or $session.pid -ne $game.Id -or $log.LastWriteTime -lt $game.StartTime) {
     throw 'Expected a fresh offline lab log for this process'
@@ -13,11 +13,11 @@ if ($session.event -ne 'offline_lab_loaded' -or $session.pid -ne $game.Id -or $l
 if ((Get-FileHash -LiteralPath $game.Path).Hash -ne 'fe8b1584420d3c2cca08d66f3ab54d0b7a0b383f18a2eae5b3c9607f67405b72') {
     throw 'Unsupported executable'
 }
-if (-not ('PrismLabMenu' -as [type])) {
+if (-not ('PrismarineLabMenu' -as [type])) {
     Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public static class PrismLabMenu {
+public static class PrismarineLabMenu {
     [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr ptr, out uint value, UIntPtr len, out UIntPtr read);
     public static uint Word(IntPtr process, long address) {
         uint value;
@@ -34,7 +34,7 @@ public static class PrismLabMenu {
 }
 $base = $game.MainModule.BaseAddress.ToInt64()
 function Read-LabWord([long]$Address) {
-    [PrismLabMenu]::Word($game.Handle, $Address)
+    [PrismarineLabMenu]::Word($game.Handle, $Address)
 }
 function Get-LabMenu {
     if ((Read-LabWord ($base + 0x1d1a54)) -ne 0) { return 'Round' }
@@ -60,15 +60,15 @@ function Get-LabMenu {
     return 'Transition'
 }
 function Send-LabKey([byte]$Key) {
-    $scan = [byte][PrismLabMenu]::MapVirtualKeyW($Key, 0)
+    $scan = [byte][PrismarineLabMenu]::MapVirtualKeyW($Key, 0)
     $flags = if ($Key -eq 40) { 1 } else { 0 }
     if ($game.HasExited -or $game.MainWindowHandle -eq [IntPtr]::Zero -or
-        [PrismLabMenu]::GetForegroundWindow() -ne $game.MainWindowHandle) {
+        [PrismarineLabMenu]::GetForegroundWindow() -ne $game.MainWindowHandle) {
         throw 'The offline game must be the foreground window'
     }
-    [PrismLabMenu]::keybd_event($Key, $scan, $flags, [UIntPtr]::Zero)
+    [PrismarineLabMenu]::keybd_event($Key, $scan, $flags, [UIntPtr]::Zero)
     try { Start-Sleep -Milliseconds 125 }
-    finally { [PrismLabMenu]::keybd_event($Key, $scan, ($flags -bor 2), [UIntPtr]::Zero) }
+    finally { [PrismarineLabMenu]::keybd_event($Key, $scan, ($flags -bor 2), [UIntPtr]::Zero) }
     Start-Sleep -Milliseconds 550
 }
 # Screen, cursor, option count, mode and match type. The last two fields

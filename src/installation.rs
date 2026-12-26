@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use prism_th19::{
+use prismarine_th19::{
     layout,
     versus::{self, Rules},
 };
@@ -347,7 +347,7 @@ impl Installation {
             }
             let mut staged_config = self.config.clone();
             if matches!(self.profile, Profile::Stock) {
-                let id_path = "repos/Prism/identify/";
+                let id_path = "repos/Prismarine/identify/";
                 let id_dir = thcrap_stage.join(id_path);
                 write_json(&id_dir.join("patch.js"), &json!({ "id": "identify" }))?;
                 let hash = self.manifest.executable.to_string();
@@ -367,8 +367,8 @@ impl Installation {
                 &json!({ "th19": "../th19.exe" }),
             )?;
             if let Some(probe) = probe {
-                let probe_dir = thcrap_stage.join("repos/Prism/probe");
-                copy_file(probe, &bin_stage.join("prism_th19.dll"))?;
+                let probe_dir = thcrap_stage.join("repos/Prismarine/probe");
+                copy_file(probe, &bin_stage.join("prismarine_th19.dll"))?;
                 write_json(&probe_dir.join("patch.js"), &json!({ "id": "probe" }))?;
                 let binhacks: serde_json::Map<_, _> = layout::CALLS
                     .into_iter()
@@ -386,7 +386,7 @@ impl Installation {
                 let mut patch = json!({
                     "binhacks": binhacks,
                     "breakpoints": {
-                        "prism_input_tick": {
+                        "prismarine_input_tick": {
                             "addr": format!("Rx{:X}", layout::INPUT_POLL),
                             "cavesize": layout::INPUT_POLL_BYTES.len(),
                             "expected": hex::encode(layout::INPUT_POLL_BYTES),
@@ -395,12 +395,12 @@ impl Installation {
                 });
                 if rules.is_some() {
                     for site in versus::ROSTER {
-                        patch["binhacks"][format!("prism_roster_{:x}", site.rva)] = json!({
+                        patch["binhacks"][format!("prismarine_roster_{:x}", site.rva)] = json!({
                             "addr":format!("Rx{:X}",site.rva),
                             "expected":hex::encode(site.original),"code":hex::encode(site.enabled)
                         });
                     }
-                    patch["breakpoints"]["prism_versus_setup"] = json!({
+                    patch["breakpoints"]["prismarine_versus_setup"] = json!({
                         "addr":format!("Rx{:X}",versus::SETUP),
                         "cavesize":versus::SETUP_BYTES.len(),
                         "expected":hex::encode(versus::SETUP_BYTES)
@@ -410,8 +410,8 @@ impl Installation {
                 let patches = staged_config["patches"]
                     .as_array_mut()
                     .expect("validated patch array");
-                patches.push(json!({ "archive": "repos/Prism/probe/" }));
-                let name = "prism-runtime-probe.js";
+                patches.push(json!({ "archive": "repos/Prismarine/probe/" }));
+                let name = "prismarine-runtime-probe.js";
                 write_json(&thcrap_stage.join("config").join(name), &staged_config)?;
                 Some(name.to_owned())
             } else {
@@ -452,16 +452,16 @@ impl StagedGame {
             let mut command = std::process::Command::new(thcrap.join("bin/thcrap_loader.exe"));
             command.current_dir(&thcrap).arg(config).arg("th19");
             command
-                .env_remove("PRISM_MATCH_RULES")
-                .env_remove("PRISM_STAGE_TRIAL");
+                .env_remove("PRISMARINE_MATCH_RULES")
+                .env_remove("PRISMARINE_STAGE_TRIAL");
             if let Some(rules) = self.rules {
                 command.env(
-                    "PRISM_MATCH_RULES",
+                    "PRISMARINE_MATCH_RULES",
                     serde_json::to_string(&rules).expect("serializable rules"),
                 );
             }
             if self.probe {
-                command.env("PRISM_TH19_PROBE_REPORT", path.join("prism-probe.jsonl"));
+                command.env("PRISMARINE_TH19_PROBE_REPORT", path.join("prismarine-probe.jsonl"));
             }
             command
         } else {

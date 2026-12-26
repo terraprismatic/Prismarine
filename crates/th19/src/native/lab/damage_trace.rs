@@ -22,7 +22,7 @@ pub(super) fn configure_arena(registry: &Mutex<Allocations>) -> bool {
     if !ARENA.load(Ordering::Relaxed) {
         return true;
     }
-    let Some(value) = std::env::var_os("PRISM_DAMAGE_CAPACITY") else {
+    let Some(value) = std::env::var_os("PRISMARINE_DAMAGE_CAPACITY") else {
         return true;
     };
     let capacity = value.to_str().and_then(|text| text.parse::<usize>().ok());
@@ -37,18 +37,18 @@ pub(super) fn configure_arena(registry: &Mutex<Allocations>) -> bool {
 }
 
 pub(super) fn install(sites: &mut Vec<(layout::CallSite, *const ())>) {
-    if std::env::var_os("PRISM_TRIAL_REPLAY").is_none()
-        || std::env::var_os("PRISM_DAMAGE_TRACE").is_none()
+    if std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_none()
+        || std::env::var_os("PRISMARINE_DAMAGE_TRACE").is_none()
     {
         return;
     }
     ENABLED.store(true, Ordering::Relaxed);
     ARENA.store(
-        std::env::var_os("PRISM_DAMAGE_ARENA").as_deref() == Some(std::ffi::OsStr::new("1")),
+        std::env::var_os("PRISMARINE_DAMAGE_ARENA").as_deref() == Some(std::ffi::OsStr::new("1")),
         Ordering::Relaxed,
     );
     TIMERS.store(
-        std::env::var_os("PRISM_DAMAGE_TIMERS").as_deref() == Some(std::ffi::OsStr::new("1")),
+        std::env::var_os("PRISMARINE_DAMAGE_TIMERS").as_deref() == Some(std::ffi::OsStr::new("1")),
         Ordering::Relaxed,
     );
     let mut add = |rva: usize, target: usize, hook: *const ()| {
@@ -78,7 +78,7 @@ pub(super) fn install(sites: &mut Vec<(layout::CallSite, *const ())>) {
         }
     }
     add(0x2d9f5, CREATE, inline_create as *const ());
-    if std::env::var_os("PRISM_DAMAGE_COLLISION").is_some() {
+    if std::env::var_os("PRISMARINE_DAMAGE_COLLISION").is_some() {
         add(TEST_SITE, COLLISION, collision as *const ());
     }
     hooks!(
@@ -236,7 +236,7 @@ thread_local! {
     static HELD: RefCell<HashMap<usize, Pending>> = RefCell::default();
 }
 
-// 120320 clears +90 before calling prism_free. Match only that record,
+// 120320 clears +90 before calling prismarine_free. Match only that record,
 // without trying to recover its ID from the cleared or released bytes.
 pub(in crate::native) fn decision(slot: usize, live: &Allocations, deferred: bool) {
     let Some(mut item) = CURRENT.get().filter(|p| p.slot == slot) else {
@@ -265,7 +265,7 @@ pub(in crate::native) fn end_victory(round: u8) {
         round == 1
             && ENABLED.load(Ordering::Relaxed)
             && network_lab()
-            && std::env::var_os("PRISM_DAMAGE_REMATCH").as_deref()
+            && std::env::var_os("PRISMARINE_DAMAGE_REMATCH").as_deref()
                 == Some(std::ffi::OsStr::new("1")),
     );
 }

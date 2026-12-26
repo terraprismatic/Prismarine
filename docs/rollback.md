@@ -58,7 +58,7 @@ direction at 720 if the menu has returned. Check the actual picks before and
 after the direction; a successful replay alone does not imply cursor movement.
 
 Source `f2168e1405593754` (5fa9ddd0-arena, Ran/Ran, cards 9/9), replayed
-with `PRISM_ENEMY_ARENA=1 --uncapped --loading-test playable` in the local
+with `PRISMARINE_ENEMY_ARENA=1 --uncapped --loading-test playable` in the local
 runner, matched 5,214 and 5,029 states on both seats. Neutral `1b09dd571a1e3b90`
 and single confirm `67fae9f436de88bd` retained the round root through poll 900.
 In `bc4b2e9c475961b4`, P2 taps at 420 and 450 during priority-41 script 4
@@ -73,7 +73,7 @@ that P2 alone or exactly two taps are required. This is not a second match.
 python -B scripts/replay-enemy-arena.py PAIRED.zip --role host --capacities 128 384 489 512 --window 1 13910 13922
 ```
 
-Use a completed instrumented `PRISM_STORAGE_TRACE=1` recording. The playable
+Use a completed instrumented `PRISMARINE_STORAGE_TRACE=1` recording. The playable
 trial does not log this tape. No game or network is needed. Separate processes
 can analyze different seats or recordings concurrently. The script checks
 observed enemy lifetimes with the coverage reader and reproduces the recorded
@@ -143,10 +143,10 @@ A native frame in an error may therefore differ from the verifier's frame.
 
 The compact archive keeps inputs, player summaries and a fingerprint of
 the recorded world. Use the session's first DESYNC message to identify
-the system. For a repeat, set `$env:PRISM_FULL_LOG='1'` on **both** PCs
-before starting Prism. Mixed detail levels produce different record shapes.
+the system. For a repeat, set `$env:PRISMARINE_FULL_LOG='1'` on **both** PCs
+before starting Prismarine. Mixed detail levels produce different record shapes.
 Full logs expose component digests, not every byte of a checkpoint.
-`PRISM_STRICT=1` on either player stops at the first confirmed mismatch.
+`PRISMARINE_STRICT=1` on either player stops at the first confirmed mismatch.
 Unset these variables to restore defaults.
 
 `--export new-file.json` writes a matching input prefix with seed, rules
@@ -163,7 +163,7 @@ directly in TH19.
 | `attacks` alone, repeatedly recovering | Compare `trial_display` dimensions. Some attacks store scaled screen coordinates. Reproduce at equal and unequal resolutions and verify the native writes before excluding any field. Recovery alone cannot prove a cosmetic difference. |
 | `enemy scripts`, `enemies` or `waves` after a clear | Compare the same seat across peers. Both seats share the wave sequence but can advance at different rates. Check the primary clock and cursor, flags on survivors and the first differing death or reward. See [ECL traces](ecl.md). |
 | `unsupported_attack`, `unsupported_bomb`, `unsupported_laser` | Save the side, class RVA, allocation size and triggering move when available. Verify ownership, child allocations and destruction before accepting a new layout. |
-| `task_result` at priority 19, code 3 | Inspect `round_control` in a trial replay. Prism accepts a cut-in with a device, flag `0x40000` and 1–39 ticks remaining. Other paths to `0x116ab0` include flag `0x10` at `0x116987`, mask `0x60` at `0x116a2b` and the `0x10000` transition with `1 < elapsed < limit` at `0x116a92`. Code 3 alone cannot identify the branch. |
+| `task_result` at priority 19, code 3 | Inspect `round_control` in a trial replay. Prismarine accepts a cut-in with a device, flag `0x40000` and 1–39 ticks remaining. Other paths to `0x116ab0` include flag `0x10` at `0x116987`, mask `0x60` at `0x116a2b` and the `0x10000` transition with `1 < elapsed < limit` at `0x116a92`. Code 3 alone cannot identify the branch. |
 | `task_change` at priority 24, callback `0xba250` | A native screen shake entered the scheduler. Trace the call to `0xb9f00`. Bomb shakes can start well after the bomb object appears. Verify the arguments against [shake.rs](../crates/th19/src/stage/replay/shake.rs). |
 | Allocation error during a curved laser clear | Check all three arrays. A split can reduce the point count at `+0x8a8` without shrinking the buffers. Interval capacity at `+0x86c` determines their sizes. The temporary split mask lives only within the clear routine. |
 | `unaccounted` | Reconcile the sequence change from `before` to `after` against `births`, `expected` and `last`. `missing` lists surviving unexplained allocations. An empty list can still mean an object was created and freed in one update. |
@@ -172,7 +172,7 @@ directly in TH19.
 
 For example, two laser/segment pairs created and one pair destroyed
 produce **six** allocator events but only **two** surviving births. Check
-the order and identities of all six. `transient_pairs` means Prism
+the order and identities of all six. `transient_pairs` means Prismarine
 accounted for short-lived allocations. The `pairs` count covers laser
 segments with their owners and ECL contexts with their nodes. The
 `curves` count covers curved lasers created and destroyed in one update.
@@ -186,7 +186,7 @@ length and registered array size must both be 14,336 bytes for this layout.
 
 ## Committing late inputs to a live match
 
-Prism predicts missing inputs and keeps recent native checkpoints. When
+Prismarine predicts missing inputs and keeps recent native checkpoints. When
 an input changes, it restores the checkpoint before that update, runs
 TH19's update tasks again without intermediate draws and adopts the
 corrected history. A later packet can rewind that same interval again.
@@ -206,15 +206,15 @@ capture start. Adding it to those timings double counts the replay.
 Check `network_tick.interval_us` separately for player-visible stalls.
 
 The game can unlink an object while an older checkpoint still needs its
-storage. Prism defers verified releases until those checkpoints expire.
+storage. Prismarine defers verified releases until those checkpoints expire.
 Objects unique to a discarded prediction must stay separate from the
 corrected lists. This is why a new object type can stop rollback even
 when both players see identical gameplay. Matching hashes only cover the
-fields Prism compares.
+fields Prismarine compares.
 
 ## Two independent games
 
-For the packaged trial, run `prism-versus.exe --room-test "SECOND_GAME_FOLDER"`
+For the packaged trial, run `prismarine-versus.exe --room-test "SECOND_GAME_FOLDER"`
 with two clean installs. This exercises real room setup and simulated
 input latency. Use `--match-test` for automated round transitions on one
 installation. These tests launch and close TH19.
@@ -274,7 +274,7 @@ Protocol 11 checks both enemy ID counters live. At a confirmed result,
 the native dispatcher can be several predictions ahead. Enemy spawns
 during the victory sequence can advance the counters differently on
 each PC. Compare `round_seed.prior_enemy_ids` with `round_seed.enemy_ids`.
-Only the latter come from the confirmed result. Prism restores them after
+Only the latter come from the confirmed result. Prismarine restores them after
 teardown and before either new enemy manager allocates IDs. Older
 recordings may therefore differ in their next round's actor hashes.
 Check the IDs, the script digest and positions before blaming the RNG.
@@ -307,8 +307,8 @@ The cache contains no object pointers or collision answers and can be
 discarded at any point, including across a rewind.
 
 For a local audit, build the i686 adapter with `--features scope-audit`
-in place of `offline-lab` and use it as `th19_prism.dll` in a separate
-test directory. Set `PRISM_FULL_LOG=1` for the launcher. The audit
+in place of `offline-lab` and use it as `th19_prismarine.dll` in a separate
+test directory. Set `PRISMARINE_FULL_LOG=1` for the launcher. The audit
 compares synthetic cases against the unmodified routine at startup and
 rechecks every cache hit during play. `scope_verified` logs powers of two,
 so the final count is a lower bound. `scope_mismatch` stops the test.
@@ -321,8 +321,8 @@ by itself isolate rendering cost or prove a network stall.
 
 ## Standalone restore probe
 
-`prism-check stage` rewinds private copies. The separate
-`prism-check stage-probe GAME_FOLDER Stock PRISM_TH19.dll STAGE_PARENT`
+`prismarine-check stage` rewinds private copies. The separate
+`prismarine-check stage-probe GAME_FOLDER Stock PRISMARINE_TH19.dll STAGE_PARENT`
 uses a staged standalone v1.10c installation with thcrap and temporarily
 changes live memory. Use a disposable offline match. Verification failure
 can terminate the game. Restoring the original bytes alone does not

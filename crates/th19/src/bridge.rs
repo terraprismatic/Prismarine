@@ -1,7 +1,7 @@
 //! Local launcher protocol. Only button histories and checksums cross
 //! this boundary. Native memory and task ownership stay on the game thread.
 use crate::simulation::Timeline;
-use prism_rollback::MAX_PREDICTION;
+use prismarine_rollback::MAX_PREDICTION;
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 11;

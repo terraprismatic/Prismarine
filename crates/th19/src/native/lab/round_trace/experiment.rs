@@ -17,11 +17,11 @@ pub(in crate::native::lab) fn install(sites: &mut Vec<(layout::CallSite, *const 
     };
     if settings.human
         || settings.delay != Some(0)
-        || std::env::var_os("PRISM_TRIAL_REPLAY").is_none()
+        || std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_none()
     {
         return;
     }
-    let mode = std::env::var("PRISM_LOADING_TEST");
+    let mode = std::env::var("PRISMARINE_LOADING_TEST");
     let (private, recorded_prefix) = match mode.as_deref() {
         Ok("control") => (false, false),
         Ok("private" | "playable") => (true, false),

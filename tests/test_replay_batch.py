@@ -57,7 +57,7 @@ class Batch(unittest.TestCase):
     def fake_launch(self, target, out, game, picks, tape, env, *, log):
         options = self.options.get(out.name, {}).copy()
         code = options.pop('code', 0)
-        options.setdefault('uncapped', env.get('PRISM_REPLAY_UNCAPPED') == '1')
+        options.setdefault('uncapped', env.get('PRISMARINE_REPLAY_UNCAPPED') == '1')
         if not options.pop('missing', False):
             (out / 'logs').mkdir()
             paired(out / 'logs' / 'local-logs-host.zip', **options)
@@ -77,22 +77,22 @@ class Batch(unittest.TestCase):
         self.assertEqual([r['id'] for r in runs],
                          ['pressure-native-1', 'pressure128-1', 'native-1', 'arena-1'])
         self.assertEqual(runs[1]['control'], runs[0]['id'])
-        self.assertEqual(runs[0]['flags']['PRISM_DAMAGE_REMATCH'], '1')
-        self.assertNotIn('PRISM_DAMAGE_REWIND', runs[0]['flags'])
-        self.assertEqual(runs[1]['flags']['PRISM_ENEMY_CAPACITY'], '128')
+        self.assertEqual(runs[0]['flags']['PRISMARINE_DAMAGE_REMATCH'], '1')
+        self.assertNotIn('PRISMARINE_DAMAGE_REWIND', runs[0]['flags'])
+        self.assertEqual(runs[1]['flags']['PRISMARINE_ENEMY_CAPACITY'], '128')
         self.build.assert_not_called()
         self.launch.assert_not_called()
 
     def test_repeated_defaults_build_once_and_isolate(self):
-        with patch.dict(os.environ, PRISM_DAMAGE_TRACE='1', PRISM_REPLAY_UNCAPPED='1', KEEP='ok'):
+        with patch.dict(os.environ, PRISMARINE_DAMAGE_TRACE='1', PRISMARINE_REPLAY_UNCAPPED='1', KEEP='ok'):
             runs = self.invoke('--repeat', '2')
         self.build.assert_called_once()
-        self.assertNotIn('PRISM_DAMAGE_TRACE', self.build.call_args.kwargs['env'])
+        self.assertNotIn('PRISMARINE_DAMAGE_TRACE', self.build.call_args.kwargs['env'])
         self.assertEqual(len({r['archive'] for r in runs}), 4)
         for call, run in zip(self.launch.call_args_list, runs):
             env = call.args[5]
             self.assertEqual(env['KEEP'], 'ok')
-            self.assertEqual({k: v for k, v in env.items() if k.startswith('PRISM_')}, run['flags'])
+            self.assertEqual({k: v for k, v in env.items() if k.startswith('PRISMARINE_')}, run['flags'])
             self.assertTrue(Path(run['archive']).is_file())
             self.assertEqual(run['control'], 'native-1')
             self.assertEqual(run['performance'], dict(min_hz=62.5, max_p95_us=16000,
@@ -102,7 +102,7 @@ class Batch(unittest.TestCase):
         self.options['arena-1'] = dict(rng=2)
         runs = self.invoke('--uncapped', status=1)
         for call in self.launch.call_args_list:
-            self.assertEqual(call.args[5]['PRISM_REPLAY_UNCAPPED'], '1')
+            self.assertEqual(call.args[5]['PRISMARINE_REPLAY_UNCAPPED'], '1')
         self.assertIn('correctness-only', self.output.getvalue())
         for key in ('performance', 'p95_us', 'stage_us', 'hz'):
             self.assertNotIn(key, json.dumps(runs))
@@ -142,13 +142,13 @@ class Batch(unittest.TestCase):
             trial['post_match_report'](path)
 
     def test_single_run_preserves_experiments_but_uncapped_is_opt_in(self):
-        with patch.dict(os.environ, PRISM_REPLAY_UNCAPPED='1', PRISM_DAMAGE_TRACE='1',
-                                PRISM_POST_MATCH='confirm'):
+        with patch.dict(os.environ, PRISMARINE_REPLAY_UNCAPPED='1', PRISMARINE_DAMAGE_TRACE='1',
+                                PRISMARINE_POST_MATCH='confirm'):
             env = trial['replay_env']()
-            self.assertNotIn('PRISM_REPLAY_UNCAPPED', env)
-            self.assertNotIn('PRISM_POST_MATCH', env)
-            self.assertEqual(env['PRISM_DAMAGE_TRACE'], '1')
-            self.assertEqual(trial['replay_env'](uncapped=True)['PRISM_REPLAY_UNCAPPED'], '1')
+            self.assertNotIn('PRISMARINE_REPLAY_UNCAPPED', env)
+            self.assertNotIn('PRISMARINE_POST_MATCH', env)
+            self.assertEqual(env['PRISMARINE_DAMAGE_TRACE'], '1')
+            self.assertEqual(trial['replay_env'](uncapped=True)['PRISMARINE_REPLAY_UNCAPPED'], '1')
 
 
 if __name__ == '__main__':

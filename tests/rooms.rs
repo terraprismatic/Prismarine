@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use prism_netplay::compatibility::{Fingerprint, Manifest, Mismatch, PatchIdentity};
-use prism_netplay::rollback::{Buttons, Rollback, Seat, Tick};
-use prism_netplay::room_server::{ServerConfig, router};
-use prism_netplay::rooms::{ConnectedRoom, Invite, Role, Route, connect};
-use prism_netplay::th19_replay::initial;
+use prismarine_netplay::compatibility::{Fingerprint, Manifest, Mismatch, PatchIdentity};
+use prismarine_netplay::rollback::{Buttons, Rollback, Seat, Tick};
+use prismarine_netplay::room_server::{ServerConfig, router};
+use prismarine_netplay::rooms::{ConnectedRoom, Invite, Role, Route, connect};
+use prismarine_netplay::th19_replay::initial;
 
 fn action(frame: i32, seat: usize) -> Buttons {
     if frame >= 96 {
@@ -20,8 +20,8 @@ fn action(frame: i32, seat: usize) -> Buttons {
 
 fn manifest() -> Manifest {
     Manifest {
-        protocol: prism_netplay::compatibility::PROTOCOL_REVISION,
-        simulation: prism_netplay::compatibility::SIMULATION_REVISION,
+        protocol: prismarine_netplay::compatibility::PROTOCOL_REVISION,
+        simulation: prismarine_netplay::compatibility::SIMULATION_REVISION,
         executable: Fingerprint(
             hex::decode("8918fb39d511c9906ef769c6dd2761e7cb44ded5b7c4c1cd99c8992d12c078e9")
                 .unwrap()
@@ -37,8 +37,8 @@ fn manifest() -> Manifest {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses the public pairing service and STUN"]
-async fn private_code_connects_stock_editions() -> prism_netplay::trial::Result<()> {
-    use prism_netplay::pairing::{self, Progress};
+async fn private_code_connects_stock_editions() -> prismarine_netplay::trial::Result<()> {
+    use prismarine_netplay::pairing::{self, Progress};
     use std::future::pending;
     let a = manifest();
     let mut b = a.clone();
@@ -74,8 +74,8 @@ async fn private_code_connects_stock_editions() -> prism_netplay::trial::Result<
     let (mut h, mut g) = tokio::try_join!(host, guest)?;
     h.compatibility.clone()?;
     g.compatibility.clone()?;
-    use prism_netplay::trial::Trial;
-    use prism_th19::bridge::{Pick, ROUND_LIMIT};
+    use prismarine_netplay::trial::Trial;
+    use prismarine_th19::bridge::{Pick, ROUND_LIMIT};
     let (host, guest) = tokio::try_join!(
         Trial::prepare(
             &mut h,
@@ -109,9 +109,9 @@ async fn private_code_connects_stock_editions() -> prism_netplay::trial::Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rematches_with_delayed_answers_deliver_first_and_last_messages() {
-    use prism_netplay::lobby::RoomPlan;
-    use prism_netplay::rooms::{Invitation, direct};
-    use prism_th19::versus::MatchCheck;
+    use prismarine_netplay::lobby::RoomPlan;
+    use prismarine_netplay::rooms::{Invitation, direct};
+    use prismarine_th19::versus::MatchCheck;
     use tokio::sync::oneshot;
     use tokio::time::{sleep, timeout};
 
@@ -282,9 +282,9 @@ async fn exchanges_manifests_over_a_real_peer_link_and_gates_input_on_mismatches
 
 #[tokio::test(flavor = "multi_thread")]
 async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
-    use prism_netplay::lobby::{Listing, RoomPlan};
-    use prism_netplay::rooms::{browse, open};
-    use prism_th19::versus::Rules;
+    use prismarine_netplay::lobby::{Listing, RoomPlan};
+    use prismarine_netplay::rooms::{browse, open};
+    use prismarine_th19::versus::Rules;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/v1/signal", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -384,7 +384,7 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
     assert_eq!(public.peer_name, "Yukari");
     assert!(guest.ping > Duration::ZERO);
     wait_for(0).await;
-    use prism_th19::versus::MatchCheck;
+    use prismarine_th19::versus::MatchCheck;
     guest.share_check(MatchCheck::Locked).await.unwrap();
     assert_eq!(public.peer_check().await.unwrap(), MatchCheck::Locked);
     public.share_check(MatchCheck::Verified).await.unwrap();
@@ -397,14 +397,14 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
             let _ = tx.send((id, m));
         }
     };
-    let a = prism_netplay::link_test::run(
+    let a = prismarine_netplay::link_test::run(
         public.take_game_socket().unwrap(),
         Role::Host,
         0,
         rx.clone(),
         publish(0),
     );
-    let b = prism_netplay::link_test::run(
+    let b = prismarine_netplay::link_test::run(
         guest.take_game_socket().unwrap(),
         Role::Guest,
         0,
@@ -456,12 +456,12 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
 #[tokio::test]
 #[ignore = "paced two-peer WebRTC benchmark"]
 async fn paced_rollback() {
-    let _timer = prism_netplay::link_test::FrameTimer::request();
+    let _timer = prismarine_netplay::link_test::FrameTimer::request();
     use ggrs::{Message, NonBlockingSocket};
     use std::collections::VecDeque;
     use std::time::Instant;
     struct Buffered {
-        socket: prism_netplay::rooms::RoomSocket,
+        socket: prismarine_netplay::rooms::RoomSocket,
         pending: VecDeque<(usize, Message, usize)>,
         tick: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         hold: usize,

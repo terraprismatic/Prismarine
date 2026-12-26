@@ -1,25 +1,25 @@
-# Prism Versus | Play a friend
+# Prismarine Versus | Play a friend
 
-Both players need the same Prism ZIP and clean TH19 v1.10c. Steam and
+Both players need the same Prismarine ZIP and clean TH19 v1.10c. Steam and
 standalone can play together. Junowen, thcrap and the balance patch are
 unsupported in this trial. Check the build ID in BUILD.txt if unsure.
 
-1. Close TH19. Extract Prism outside the game folder and open
-   prism-versus.exe. Sign in to Steam if applicable. Choose Game folder
+1. Close TH19. Extract Prismarine outside the game folder and open
+   prismarine-versus.exe. Sign in to Steam if applicable. Choose Game folder
    if needed. In Display, set frame skip to 0 and turn off the startup
    prompt. Different resolutions are allowed.
 2. Host selects Host room and Copy code. Send the code privately.
    Guest pastes it and selects Join room. The host can leave delay on
    Auto or choose 0 to 9 frames. If the direct connection stalls, leave
    both launchers open for up to two retries with the same code.
-3. Focus TH19 and let Prism navigate. Both players use their own P1
+3. Focus TH19 and let Prismarine navigate. Both players use their own P1
    controls. Host plays P1 and guest plays P2. Tap arrows to choose a
    character. Hold focus or Shift and tap left or right to change cards.
    Tapping focus alone advances one slot. Press shot to confirm or bomb
    to undo before both players confirm.
 4. You can hold a direction during WAIT. Play starts at GO. Keep TH19
    focused between rounds. The winner can move for another second
-   after a knockout. Leave Prism open until cleanup finishes.
+   after a knockout. Leave Prismarine open until cleanup finishes.
 
 All 19 characters and 39 starting card slots are selectable. Some
 combinations can still stop the match. Picks stay fixed for the match.
@@ -40,11 +40,11 @@ If a match stops, keep both logs.
 ## Optional 4 GB copy
 
 With stock standalone v1.10c selected, choose **4 GB copy** and pick a
-destination with about 675 MB free. Prism selects a new TH19-4GB folder
+destination with about 675 MB free. Prismarine selects a new TH19-4GB folder
 and leaves the original installation alone. Use Game folder to switch
 back. The copy allows more virtual address space on 64-bit Windows.
 It may help with memory exhaustion. It does not raise the frame rate
-or remove Prism's object limits.
+or remove Prismarine's object limits.
 
 Your opponent can use Steam, standalone or the same 4 GB edition.
 Steam installs cannot be converted by this option. An existing standalone
@@ -64,13 +64,13 @@ Keep Junowen and other modules out of the selected folder.
   whole ZIP. The inputs file alone cannot verify game state.
 - If setup failed before a match ID appeared, share the corresponding
   attempt-ID-session.txt from each PC. The attempt IDs are local.
-- For a detailed repeat, set PRISM_FULL_LOG=1 on both PCs before launch.
-  Either player can set PRISM_STRICT=1 to stop on the first mismatch.
+- For a detailed repeat, set PRISMARINE_FULL_LOG=1 on both PCs before launch.
+  Either player can set PRISMARINE_STRICT=1 to stop on the first mismatch.
   Remove the variables to return to the defaults.
-- If Prism was interrupted, close TH19 before restarting. Check for
+- If Prismarine was interrupted, close TH19 before restarting. Check for
   leftover d3d9.dll and modules in the game folder. Back up any JSONL
   logs. Only move files you verified belong to the trial by comparing
-  them with th19loader.dll and th19_prism.dll. Keep unrelated files intact.
+  them with th19loader.dll and th19_prismarine.dll. Keep unrelated files intact.
 
 ## Delay and connectivity
 
@@ -80,12 +80,12 @@ shot, C charge, B bomb and F focus. Auto estimates one-way travel from
 the host's setup ping and reserves four frames for rollback. A zero
 delay setting can be normal even around 130 ms round trip.
 
-The host waits up to 15 minutes for a guest. Prism uses the public Magic
+The host waits up to 15 minutes for a guest. Prismarine uses the public Magic
 Wormhole mailbox for encrypted setup, Google STUN for address discovery
 and direct WebRTC for gameplay. Your opponent can see your network
-addresses. Some networks block direct connections. If you have a Prism
-room server with TURN, set PRISM_SIGNAL_URL to its wss endpoint on both
-PCs. PRISM_TH19, PRISM_STEAM and PRISM_STUN_URL override local defaults.
+addresses. Some networks block direct connections. If you have a Prismarine
+room server with TURN, set PRISMARINE_SIGNAL_URL to its wss endpoint on both
+PCs. PRISMARINE_TH19, PRISMARINE_STEAM and PRISMARINE_STUN_URL override local defaults.
 
 ## Included loader
 

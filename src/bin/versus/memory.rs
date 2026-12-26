@@ -1,6 +1,6 @@
 //! Create a separate, optional standalone install. Never edit a game in place.
 use super::*;
-use prism_netplay::compatibility::Fingerprint;
+use prismarine_netplay::compatibility::Fingerprint;
 
 fn edition(image: &[u8]) -> Option<&'static str> {
     identify(Fingerprint(Sha256::digest(image).into()))
@@ -12,7 +12,7 @@ fn enable(image: &mut [u8]) -> Result<()> {
     if edition(image) != Some("Standalone") {
         return Err("The 4 GB option requires stock standalone TH19 v1.10c.".into());
     }
-    prism_th19::layout::verify_image(image)?;
+    prismarine_th19::layout::verify_image(image)?;
     // This exact executable has its PE file characteristics at 0x14e.
     image[0x14e] |= 0x20;
     if edition(image) != Some("Large Address Aware") {
@@ -54,8 +54,8 @@ mod tests {
     #[test]
     #[ignore = "requires stock standalone v1.10c and space for a local room test copy"]
     fn prepare_large_address_room_test() {
-        let source = PathBuf::from(env::var_os("PRISM_TEST_STANDALONE").unwrap());
-        let parent = PathBuf::from(env::var_os("PRISM_TEST_COPIES").unwrap());
+        let source = PathBuf::from(env::var_os("PRISMARINE_TEST_STANDALONE").unwrap());
+        let parent = PathBuf::from(env::var_os("PRISMARINE_TEST_COPIES").unwrap());
         let original = fs::read(source.join(GAME)).unwrap();
         let dir = create_copy(&source, &parent).unwrap();
         let patched = fs::read(dir.join(GAME)).unwrap();

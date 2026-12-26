@@ -1,4 +1,4 @@
-"""Compare an original Prism match log to a rerun, including partial recordings."""
+"""Compare an original Prismarine match log to a rerun, including partial recordings."""
 import argparse
 import hashlib
 import json

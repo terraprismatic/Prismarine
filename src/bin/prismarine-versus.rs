@@ -13,7 +13,7 @@ async fn main() -> std::process::ExitCode {
         if std::env::args_os().len() == 1 {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
-                .set_title("Prism Versus could not start")
+                .set_title("Prismarine Versus could not start")
                 .set_description(e.to_string())
                 .show();
         }

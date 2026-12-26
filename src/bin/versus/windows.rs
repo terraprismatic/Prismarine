@@ -1,4 +1,4 @@
-use prism_netplay::{
+use prismarine_netplay::{
     compatibility::{Manifest, identify},
     game_process::running_games,
     installation::{Installation, Profile},
@@ -6,7 +6,7 @@ use prism_netplay::{
     rooms::Role,
     trial::{Outcome, Result, Trial, local_rooms},
 };
-use prism_th19::bridge::Pick;
+use prismarine_th19::bridge::Pick;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -22,15 +22,15 @@ mod memory;
 mod ui;
 
 const LOADER: &str = "d374d4b9fee99052d74b2f1899bb9dff540e891f205b9434dbb4a04320a39a3c";
-const MODULE: &str = "modules/th19_prism.dll";
-const MARKER: &str = "modules/prism-lab.txt";
-const HOST: &str = "modules/prism-lab.jsonl";
-const GUEST: &str = "modules/prism-guest.jsonl";
+const MODULE: &str = "modules/th19_prismarine.dll";
+const MARKER: &str = "modules/prismarine-lab.txt";
+const HOST: &str = "modules/prismarine-lab.jsonl";
+const GUEST: &str = "modules/prismarine-guest.jsonl";
 const PROXY: &str = "d3d9.dll";
 const GAME: &str = "th19.exe";
 
 fn steam_folder() -> PathBuf {
-    env::var_os("PRISM_STEAM")
+    env::var_os("PRISMARINE_STEAM")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap_or_default()).join("Steam")
@@ -45,7 +45,7 @@ fn directory() -> Result<PathBuf> {
 }
 
 fn game_folder() -> PathBuf {
-    if let Some(path) = env::var_os("PRISM_TH19") {
+    if let Some(path) = env::var_os("PRISMARINE_TH19") {
         return path.into();
     }
     if let Ok(dir) = directory()
@@ -84,8 +84,8 @@ impl Setup {
         if hex::encode(Sha256::digest(&loader)) != LOADER {
             return Err("Unexpected th19loader build".into());
         }
-        let adapter = fs::read(dir.join("th19_prism.dll"))
-            .map_err(|_| "Missing th19_prism.dll in the trial directory")?;
+        let adapter = fs::read(dir.join("th19_prismarine.dll"))
+            .map_err(|_| "Missing th19_prismarine.dll in the trial directory")?;
         println!("Checking TH19 v1.10c and game data...");
         let manifest = Installation::scan(&game, Profile::Stock)?.manifest;
         let steam = match identify(manifest.executable)
@@ -93,12 +93,12 @@ impl Setup {
             .map(|b| b.edition)
         {
             Some("Standalone" | "Large Address Aware") => {
-                prism_th19::layout::verify_image(&fs::read(game.join(GAME))?)?;
+                prismarine_th19::layout::verify_image(&fs::read(game.join(GAME))?)?;
                 None
             }
             Some("Steam") if steam.join("steam.exe").is_file() => Some(steam),
             Some("Steam") => {
-                return Err("Set PRISM_STEAM to the directory containing steam.exe".into());
+                return Err("Set PRISMARINE_STEAM to the directory containing steam.exe".into());
             }
             _ => return Err("Use standalone, standalone 4 GB or Steam v1.10c.".into()),
         };
@@ -130,7 +130,7 @@ impl Setup {
             return Err("TH19 display settings changed. Restart the trial.".into());
         }
         fs::create_dir(self.game.join("modules")).map_err(|e| format!(
-            "Could not stage Prism in the game folder. Check write access and existing mods. {e}"
+            "Could not stage Prismarine in the game folder. Check write access and existing mods. {e}"
         ))?;
         let mut staging = Staging {
             setup: self,
@@ -219,7 +219,7 @@ impl Setup {
                 let path = match_log(logs, match_id, role);
                 let mut out = gzip(&path)?;
                 let mut replay = gzip(&input_log(logs, match_id, role))?;
-                let full = env::var_os("PRISM_FULL_LOG").is_some();
+                let full = env::var_os("PRISMARINE_FULL_LOG").is_some();
                 // Keep the ID even if somebody renames the download. The
                 // launcher can diagnose failures invisible to the adapter.
                 let header = serde_json::json!({
@@ -399,8 +399,8 @@ fn pack_log(
 #[test]
 #[ignore = "requires a directory of archived trial logs"]
 fn compress_archived_matches() -> Result<()> {
-    let dir = PathBuf::from(env::var("PRISM_LOG_SOURCE")?);
-    let output = PathBuf::from(env::var("PRISM_LOG_OUTPUT")?);
+    let dir = PathBuf::from(env::var("PRISMARINE_LOG_SOURCE")?);
+    let output = PathBuf::from(env::var("PRISMARINE_LOG_OUTPUT")?);
     fs::create_dir_all(&output)?;
     for entry in fs::read_dir(dir)? {
         let source = entry?.path();
@@ -537,7 +537,7 @@ impl Session {
             && let Some(build_id) = info.lines().next()
             && !build_id.is_empty()
         {
-            session.status(format!("Prism build {build_id}"));
+            session.status(format!("Prismarine build {build_id}"));
         }
         session.status("Checking TH19 v1.10c and game files");
         Ok(session)
@@ -594,7 +594,7 @@ impl Session {
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<Outcome> {
         let test = matches!(mode, Mode::Local { .. } | Mode::RoomTest { .. });
-        use prism_th19::bridge::{ROUND_LIMIT, TEST_TICKS};
+        use prismarine_th19::bridge::{ROUND_LIMIT, TEST_TICKS};
         let limit = if matches!(mode, Mode::Local { full: true }) {
             ROUND_LIMIT
         } else {
@@ -621,7 +621,7 @@ impl Session {
         };
         let pick = Pick::DEFAULTS[usize::from(role == Role::Guest)];
         let test_picks = if test {
-            match env::var("PRISM_TEST_PICKS") {
+            match env::var("PRISMARINE_TEST_PICKS") {
                 Ok(raw) => serde_json::from_str::<[Pick; 2]>(&raw)?,
                 Err(_) => Pick::DEFAULTS,
             }

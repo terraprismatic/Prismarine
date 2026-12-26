@@ -3,7 +3,7 @@
 use crate::simulation::{Timeline, from_native};
 use bincode::Options;
 use ggrs::{Message, NonBlockingSocket};
-use prism_rollback::{Rollback, Seat, Tick, packet_codec, recommended_delay};
+use prismarine_rollback::{Rollback, Seat, Tick, packet_codec, recommended_delay};
 use serde::Serialize;
 use std::cell::RefCell;
 use std::rc::Rc;

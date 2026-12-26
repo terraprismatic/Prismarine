@@ -81,7 +81,7 @@ attachment.
   call-site RVAs in order, then the key itself. An empty array means the
   site is inside the root or reachable by branches alone.
 * `direct_calls` groups sites by destination. A string names a configured
-  Prism hook. Null means no direct hook was found there. `rng_literals`
+  Prismarine hook. Null means no direct hook was found there. `rng_literals`
   groups instructions by the address they mention, including reads,
   writes and loads of a generator address.
 * For RNG attribution start with the 228 direct calls to 2540. Six
@@ -157,7 +157,7 @@ size in [CARDS](../crates/th19/src/stage/replay/world.rs).
 
 ID 39 (0x27) uses class 1A739C and size 0x60. DE265 singles it out for
 removal. DF7F2 skips its category count and DDEDD skips its per-ID
-count during rebuild. This is outside Prism's selection range. Its
+count during rebuild. This is outside Prismarine's selection range. Its
 presence on the captured list would violate the single selectable card
 assumption in capture_cards. There is no evidence here that it occurs
 in a supported match.
@@ -183,7 +183,7 @@ on the class.
 Each call passes zero to the destructor. The manager performs the free
 separately. None of those three free sites appears in the indexed hooks.
 The sized delete branch therefore gives an incomplete picture of which
-addresses Prism can observe retiring.
+addresses Prismarine can observe retiring.
 
 Priority 19 reaches DE2F0 via 116407 and 11680A. On this path owner
 +160 is zero and +164 is at least 240 (116717–11672E). Priority 41
@@ -194,7 +194,7 @@ is infeasible for these calls. E2C08 supplies a non-null list instead.
 
 To test exposure, correlate the three direct frees with frame, manager,
 card ID, allocation generation and oldest retained snapshot. Check
-whether a captured address survives in Prism's registry after a free
+whether a captured address survives in Prismarine's registry after a free
 before changing retirement behavior. Static reachability alone cannot
 establish that any card is released during a rollback window.
 
@@ -224,7 +224,7 @@ BC8F in the listing. The remaining 15 need caller and owner checks.
 | ECL | Native path | Checkpoint boundary |
 | --- | --- | --- |
 | 15 and 16 | 16894E calls 1682D0. 168311 allocates a 1208 context and 16833B a 10 node. | Completion frees at 16B571 and 16B5E7, reset at F327 and F357. Compare list order as well as both allocations. |
-| 300, 301 and 304 | FED3D calls FEB00, then FECAE calls 10D410. 10D453 allocates a 68E4 enemy. | Prism tracks enemy and child releases at 10B375 and 10AB40. Check the child's own allocations separately. |
+| 300, 301 and 304 | FED3D calls FEB00, then FECAE calls 10D410. 10D453 allocates a 68E4 enemy. | Prismarine tracks enemy and child releases at 10B375 and 10AB40. Check the child's own allocations separately. |
 | 1012 | The sole site in common.ecl WorldWave01 reads indexed 2374F0 at 104921, stores 237594 at 104932 and can call 10D410 at 1049DC. | The destination is word 41 (zero-based) of the 45-word enemy_script region in replay.rs. The wave digest reads the same range in world.rs. |
 | 1037 | 1051C2 calls F090. The tail jump at F099 uses the opposing controller's slot +28. | Resolve the receiving character in the [factory table](ecl-dispatch.md). The direct graph stops at F099. |
 
@@ -292,11 +292,11 @@ The list is part of the state that determines what runs. For example,
 114EF9 stores the owner and 114EFC registers the task. The same owner
 gets a separate callback 1129F0 at priority 0x39 via 114F1A.
 
-Prism's [replay schedule](../crates/th19/src/stage/replay.rs) specifies
+Prismarine's [replay schedule](../crates/th19/src/stage/replay.rs) specifies
 34 entries across 21 priorities. The audit starts at the 11 EXTRA and
 10 [manager](../crates/th19/src/stage.rs) callback addresses. Duplicate
 priorities in ORDER represent distinct invocations. The index collapses
-them by callback and includes the native input callback even where Prism
+them by callback and includes the native input callback even where Prismarine
 handles input separately. For diagnosis preserve side, owner and list
 order. A correct set of functions in a different order can distribute the
 same random draws to different objects.
@@ -635,7 +635,7 @@ python scripts/rollback-coverage.py target/rollback-index.json PAIRED.zip --json
 ```
 
 * `classes`: card and laser constructors are compared to snapshot layouts.
-  Attack and bomb rows are **declared** by Prism, not an independent native
+  Attack and bomb rows are **declared** by Prismarine, not an independent native
   census. The two absent layouts are card 39 (outside selection) and laser
   opcode 713 (absent from stock ECL). Neither is a confirmed stock failure.
 * `memory_sites`: look up a call RVA for its destination, direct hook,
@@ -649,8 +649,8 @@ python scripts/rollback-coverage.py target/rollback-index.json PAIRED.zip --json
   possible paths, not observations. Indirect calls and branch feasibility
   limit both positive and negative conclusions.
 * `trials`: first round only. Keep picks and `unsupported_*`, `unaccounted`
-  and unknown damage births per peer. Use `PRISM_DAMAGE_TRACE=1` and
-  `PRISM_DAMAGE_COLLISION=1` for lifetime evidence. Missing probes mean
+  and unknown damage births per peer. Use `PRISMARINE_DAMAGE_TRACE=1` and
+  `PRISMARINE_DAMAGE_COLLISION=1` for lifetime evidence. Missing probes mean
   unknown, not zero coverage. Samples include predictions and resimulation;
   distinct frame/ID pairs within a side, caller and storage kind are not
   unique native allocations. A dispatch-enabled overlap followed by a
@@ -660,7 +660,7 @@ python scripts/rollback-coverage.py target/rollback-index.json PAIRED.zip --json
 
 ### Phase 2B: priority 27 heap lifetimes
 
-With `PRISM_DAMAGE_TRACE=1` in a local trial, heap births include registry
+With `PRISMARINE_DAMAGE_TRACE=1` in a local trial, heap births include registry
 `serial` and `size` when available. Each detailed population with overflow
 adds `heap_generations` pairs `[damage ID, serial]` for the inserted heap
 regions. This records inclusion during capture, not checkpoint adoption.
@@ -672,7 +672,7 @@ peers. `releases` means handoff of a deferred allocation, not an immediate
 free. Missing retirement can reflect a discarded prediction or trace end.
 
 Reproduce with the [eight-hit rewind](#rewinding-suikas-eight-heap-hits)
-settings plus `PRISM_DAMAGE_COLLISION=1`, then run the coverage report on
+settings plus `PRISMARINE_DAMAGE_COLLISION=1`, then run the coverage report on
 that paired ZIP. Source `384e6f4c86f094bc`, adapter `f01d10407fbedcfc`:
 `6bc65890249740bd` stopped during startup; `a9b39c8508a7a6f3` agreed on
 13,994, 1,150 and 1,891 shared updates. The independent `damage-trace.py`
@@ -690,9 +690,9 @@ same-update heap hit was observed.
 
 ### Experimental damage arena
 
-For the same local paired replay only, add `PRISM_DAMAGE_ARENA=1` to
-`PRISM_DAMAGE_TRACE=1`, `PRISM_DAMAGE_COLLISION=1` and
-`PRISM_DAMAGE_REWIND=13922`. Omit the arena variable for native storage.
+For the same local paired replay only, add `PRISMARINE_DAMAGE_ARENA=1` to
+`PRISMARINE_DAMAGE_TRACE=1`, `PRISMARINE_DAMAGE_COLLISION=1` and
+`PRISMARINE_DAMAGE_REWIND=13922`. Omit the arena variable for native storage.
 Run `rollback-coverage.py` and the independent rewind check above. This
 is not enabled in normal play.
 
@@ -720,7 +720,7 @@ what happened in the earlier uninstrumented quarantine path.
 #### Reconstructing quarantined damage slots
 
 Use source `384e6f4c86f094bc` with the same arena, trace, collision and
-retirement rewind settings above. Add `PRISM_DAMAGE_RECONSTRUCT=13910`
+retirement rewind settings above. Add `PRISMARINE_DAMAGE_RECONSTRUCT=13910`
 to request two consecutive identical-input corrections at one network
 index. Both run the usual preflight, independent repeat and adoption.
 The first adoption makes rejected births available to the second correction.
@@ -758,7 +758,7 @@ addresses, slot indices or serials, must match between peers.
 
 #### Damage capacity and native fallback
 
-With the reconstruction settings above, set `PRISM_DAMAGE_CAPACITY` to
+With the reconstruction settings above, set `PRISMARINE_DAMAGE_CAPACITY` to
 an integer from 1 through 512 before launching the paired trial. An explicit
 limit allocates that many slots at startup and cannot be changed once set.
 Invalid limits fail arena initialization. Unset uses the lazy 512-slot
@@ -839,7 +839,7 @@ allowing that diagnostic between inputs.
 
 #### Trial reclamation of quarantined damage
 
-Add `PRISM_DAMAGE_RECLAIM=1` to the traced arena trial to return rejected
+Add `PRISMARINE_DAMAGE_RECLAIM=1` to the traced arena trial to return rejected
 arena generations after teardown, before seeding the next round. Unset keeps
 the measurement-only behavior above. Require dropped history, idle retirement
 and spawn state, exact registry and constructor identities, unique non-ready
@@ -867,7 +867,7 @@ does not resolve that setup discrepancy.
 
 #### Post-KO timer reclamation
 
-Add `PRISM_DAMAGE_TIMERS=1` alongside `PRISM_DAMAGE_RECLAIM=1` to include
+Add `PRISMARINE_DAMAGE_TIMERS=1` alongside `PRISMARINE_DAMAGE_RECLAIM=1` to include
 verified victory effects. In `8d6fc8525f36aa44` both peers had eight arena
 world effects born after KO at native frame 10292 and immediately freed by
 the timer at 10332. Here immediate means no checkpoint deferred the free,
@@ -905,8 +905,8 @@ and stream A was two draws ahead. Round two ended after 2,054 updates with
 zero overflow. A rematch is not a fresh match.
 
 For a repeatable lifetime test, use the original interrupted source
-`384e6f4c86f094bc` with its normal bot continuation. Set `PRISM_DAMAGE_TRACE=1`
-and `PRISM_DAMAGE_REMATCH=1` for **both** runs. First run on the native heap
+`384e6f4c86f094bc` with its normal bot continuation. Set `PRISMARINE_DAMAGE_TRACE=1`
+and `PRISMARINE_DAMAGE_REMATCH=1` for **both** runs. First run on the native heap
 without arena or rewind flags. Then add the arena, reclamation, timers,
 collision and two round-one rewind settings above. Compare the paired ZIPs:
 
@@ -945,7 +945,7 @@ IDs. Do not assume retained fallback images are unused across rounds.
 
 #### Detached storage by snapshot family
 
-Add `PRISM_STORAGE_TRACE=1` to the traced rematch arena runs above. Use the
+Add `PRISMARINE_STORAGE_TRACE=1` to the traced rematch arena runs above. Use the
 same coverage command. `storage_detach` labels each rejected generation
 from its last predicted snapshot, not its size. `storage_reconstruct` links
 old and new serials and checks allocator family and size. The report checks
@@ -1048,7 +1048,7 @@ Priority 35 reads that head at 10B307 and invokes slot zero at 10B34D.
 Bulk clear 11DF0 reads the same head at 11E40 and invokes slot zero at
 11E60. Both reach 10A9C0 through 11D40, including mesh cleanup at
 +67FC (C910 then 10AB40, enemy_child_free) and parallel script cleanup
-at 10AB6B. Only the priority 35 path retires the outer enemy via Prism.
+at 10AB6B. Only the priority 35 path retires the outer enemy via Prismarine.
 
 All five direct calls to 11DF0 are indexed. Manager teardown calls it
 at 10B58D, and 117433/11743E clear both sides directly. The other two
@@ -1061,7 +1061,7 @@ establish that overlap or attribute a Yuuma crash to these paths.
 
 #### Enemy storage pressure and bulk releases
 
-Use the `PRISM_STORAGE_TRACE=1` rematch fixture and coverage command above.
+Use the `PRISMARINE_STORAGE_TRACE=1` rematch fixture and coverage command above.
 Adapter `51ebdb0f2ded51e2`, source `384e6f4c86f094bc`, stressed native
 control `693348b866c6b135`. These trials still use native enemy storage.
 The slot limits below apply only to the damage arena.
@@ -1102,8 +1102,8 @@ shared scripts belong in a slab of outer enemy records.
 
 #### Trial outer-enemy arena
 
-On standalone v1.10c, add `PRISM_ENEMY_ARENA=1` and optionally
-`PRISM_ENEMY_CAPACITY=128` (1�512, default 512) to the paired trial.
+On standalone v1.10c, add `PRISMARINE_ENEMY_ARENA=1` and optionally
+`PRISMARINE_ENEMY_CAPACITY=128` (1�512, default 512) to the paired trial.
 Only the network bridge trial installs the factory hook. Storage tracing
 is optional. The verified thiscall at 10D453 forwards through D6B50 with
 size 68E4 and alignment argument 4, retaining native locking. Only this
@@ -1185,7 +1185,7 @@ shared RNG to a recorded prefix, change seed checks or carry scheduling
 delays into the package. Later waves can differ from native-heap recordings.
 The plain offline-lab variant remains unchanged.
 
-Forced `--loading-test private` with `PRISM_ENEMY_ARENA=1`, source
+Forced `--loading-test private` with `PRISMARINE_ENEMY_ARENA=1`, source
 `760df5aa8f328cea`, replay adapter `50df1305b94c313b`, match
 `8486aeca551ed0b3`: 30 vs 10 private draws, both workers copied 605169786,
 zero shared B advances from the loading child. Both rounds matched (3515
@@ -1199,7 +1199,7 @@ increments the low half, skipping zero, then puts manager +4C80 in the
 high half of the **next** value at 10D593. Keep checking the current
 enemy's side and root separately. Manager construction at 10D10 also
 advances the counter (10FA4–10FDD), so counting enemy births alone
-cannot reconstruct it. Prism snapshots both words as `enemy_ids`.
+cannot reconstruct it. Prismarine snapshots both words as `enemy_ids`.
 `id_stores` lists 12 absolute MOV stores including partial writes and a
 third group in 10AFB0 for which the listing shows no direct caller.
 
@@ -1299,7 +1299,7 @@ a crash or a stale registry entry to these paths.
 ### Priority 41 has a concrete child to classify
 
 Setup allocates 0x530 bytes at 118239 and calls 12560, which publishes
-the owner at 1D1A50 via 1287A. Prism lists 0x530 bytes for this task.
+the owner at 1D1A50 via 1287A. Prismarine lists 0x530 bytes for this task.
 
 | Operation | Native evidence |
 | --- | --- |
@@ -1312,7 +1312,7 @@ the owner at 1D1A50 via 1287A. Prism lists 0x530 bytes for this task.
 The two principal releases go directly to 633ED outside the configured
 hooks. The 0x200 size is absent from the current object spawn list.
 Restoring the owner alone would restore an address without restoring the
-child. Replaying `91074d255b92a9f0` with `PRISM_ENEMY_ARENA=1`,
+child. Replaying `91074d255b92a9f0` with `PRISMARINE_ENEMY_ARENA=1`,
 `--uncapped --loading-test playable` and 1,800 extra `[0,0]` input pairs
 appended to the second round after `prepare` produced `4c5a2a42c02ff5c8`.
 Both peers stopped at native frame 18320 after 20,640 matching round-two
@@ -1418,7 +1418,7 @@ priority 34 via 11B21E → 11CBCD and enemy processing via 10C436 →
 
 ### Snapshot and diagnostic coverage
 
-Prism captures the full 0x120 Yuuma controller and 0x1FC priority 29
+Prismarine captures the full 0x120 Yuuma controller and 0x1FC priority 29
 manager. The narrower `world.rs::attack_hash` samples +8C but omits
 controller +110, the interpolation state, manager +1C, +38, +3C and
 +1D4. Two equal attack hashes can therefore precede different spawn
@@ -1470,10 +1470,10 @@ Priority 35 can consume it in the same update.
   120799. Priority 27 updates the timer and calls 120320 at 11FB94
   when it reaches zero or below. Retirement unlinks the node, returns
   inline slots to the free list, clears +90 and frees tagged records
-  at 12041D. Prism installs the `manager_27_overflow_free` hook there
+  at 12041D. Prismarine installs the `manager_27_overflow_free` hook there
   only when `network_lab()` is true.
 
-Prism copies all 0x6484 manager bytes, including 128 inline slots.
+Prismarine copies all 0x6484 manager bytes, including 128 inline slots.
 `capture_overflow` checks the active chain, node owners, back links,
 tail and overflow tags. It does not verify the free chain or agreement
 between the ID side and the global side table. For a fault at 257F5,
@@ -1570,7 +1570,7 @@ before allocating damage.
 for a live byte at +644 and full ID equality at +4D8. Pending removal
 at +578 does not invalidate the ID. Low word FFFF instead searches
 the four active lists. The allocation fallback at CAE25 requests
-0x634 bytes and CAE41 sets +4DC to FFFF. Prism's animation walker
+0x634 bytes and CAE41 sets +4DC to FFFF. Prismarine's animation walker
 requires in-pool links, so an external active node would fail that
 check. Stock use of the fallback remains unverified.
 
@@ -1607,7 +1607,7 @@ Conversely, when the shot retires first, 14F030 calls CB3D0, which
 marks a resolved animation +578 equal to one, visits its children
 and clears the caller's ID even on a miss.
 
-**Side selection.** Prism's sprite list snapshot starts at +714,
+**Side selection.** Prismarine's sprite list snapshot starts at +714,
 excluding +710. The priority 28 entry 146070 jumps to 146320, which
 copies player +14C40 to animation manager +710 at 14633F. The call
 at 1466FF repeats this setup at 1483ED. Other code can change the
@@ -1615,7 +1615,7 @@ selector between spawns, as 10F145 and 10F185 do for opposite sides.
 Check the selector at publication before treating its omission as
 a restore defect. Both list bases use the same sweep priority.
 
-**Restore check.** Prism saves the serial and walks active links
+**Restore check.** Prismarine saves the serial and walks active links
 and a bounded free prefix in `stage/replay/animations.rs`. Link
 consistency alone cannot establish shot identity. Compare the full
 ID, live byte, +578 and shot state at the same priority on both runs.
@@ -1676,7 +1676,7 @@ IDs the retired original is also the collector's current record.
 **Storage determines the risk.** Inline retirement returns the slot
 to the free list. The copy leaves the links and cleared +90 intact.
 For tagged overflow, 12041D can release storage before these accesses.
-Prism's network release hook routes through `prism_free`. In
+Prismarine's network release hook routes through `prismarine_free`. In
 `stage/replay/retire.rs`, watched allocations from the preceding
 snapshot and verified speculative releases can be deferred. An
 unwatched allocation can fall through to native free, including a
@@ -1899,7 +1899,7 @@ Neither side showed sustained damage overflow in this case.
 
 ### Who filled priority 27?
 
-For a local paired replay set `PRISM_DAMAGE_TRACE=1` in the environment
+For a local paired replay set `PRISMARINE_DAMAGE_TRACE=1` in the environment
 of `scripts/replay-trial.py`. The trial DLL observes the six calls to
 11EAC0 and thirteen calls to 120320. Five constructors share a checked
 EBP prologue, so the probe saves the caller's return RVA. The inlined
@@ -1922,7 +1922,7 @@ repeat on rewind or counter wrap. The reported birth and retirement
 frames are sets of observations, not allocation generations.
 
 The extended trace saves the ID and callback before 120320 clears +90.
-While the native routine runs, `prism_free` matches the exact pointer
+While the native routine runs, `prismarine_free` matches the exact pointer
 on the same thread and records the live registry serial. On return,
 `damage_retire` reports `immediate`, `deferred` or `unobserved`.
 `damage_release` marks the handoff to native free in `release_retired`.
@@ -1939,7 +1939,7 @@ calls 11D4E0. Its other direct caller is Tsukasa's update at 1EA17.
 full ID at object +64 and adds flag 0x20 at 11CD8E. 11C911 resolves
 that ID to update radius +18. Cleanup checks the lookup at 11C863,
 retires surviving damage at 11C86E and frees the object at 11C891.
-Prism captures the object and the priority 27 record separately.
+Prismarine captures the object and the priority 27 record separately.
 Restoring only one can leave a stale ID or a wrong radius.
 The flag also has a direct gameplay use. At 12075C the collector checks
 bit 0x20 and on a successful target lookup at 12076F sets bit 0x02000000
@@ -2010,8 +2010,8 @@ the values written by the collector.
 
 ### Rewinding Suika's eight heap hits
 
-For source `384e6f4c86f094bc`, set `PRISM_DAMAGE_TRACE=1` and
-`PRISM_DAMAGE_REWIND=13922` for the local paired replay. The latter
+For source `384e6f4c86f094bc`, set `PRISMARINE_DAMAGE_TRACE=1` and
+`PRISMARINE_DAMAGE_REWIND=13922` for the local paired replay. The latter
 is a zero-based network index. The original source stops printed during
 input recovery precede the local replay. Use the resulting paired archive
 for both seats in the verifier.
@@ -2083,7 +2083,7 @@ that the next shot must spill.
 
 #### Suika heap shot collision checks
 
-Add `PRISM_DAMAGE_COLLISION=1` to the paired replay settings above.
+Add `PRISMARINE_DAMAGE_COLLISION=1` to the paired replay settings above.
 The probe at `1205AC` records the native result from `11E670` for heap
 records with callback 1. A zero AL at `1205B1` skips to `12079E` before
 the group checks and callback dispatch. Preview queries from `109B04`
@@ -2116,8 +2116,8 @@ before its first capture remains unverified.
 
 #### Moving Suika before the spill
 
-Keep `PRISM_DAMAGE_TRACE=1` and `PRISM_DAMAGE_COLLISION=1`. Unset
-`PRISM_DAMAGE_REWIND` since the changed inputs can change the hit window.
+Keep `PRISMARINE_DAMAGE_TRACE=1` and `PRISMARINE_DAMAGE_COLLISION=1`. Unset
+`PRISMARINE_DAMAGE_REWIND` since the changed inputs can change the hit window.
 Use the original host and guest archives from `384e6f4c86f094bc`.
 
 ```text
@@ -2297,7 +2297,7 @@ The fresh versus manager on a given playfield loads the **opponent's**
 character file. The loop at 118862 starts with side zero and reads pick
 22B194. Each iteration advances the side pointer by 3C and subtracts C8
 from the pick address (118AAC–118ACB). Thus side one reads 22B0CC.
-These are the same two +C character fields written by Prism's trial
+These are the same two +C character fields written by Prismarine's trial
 selection code, in reverse order. At 1189BF the game selects a filename
 from 1C5C24 with stride 20 hex. The 19 playable rows point to pl00.ecl
 through pl18.ecl. Index 19 reaches world01.std outside that sequence.
@@ -2349,7 +2349,7 @@ assert (index, time, opcode) == (0, 0, 40)
 ```
 
 Use decimal strings for byte offsets. Slot 4 under Reimu instead means
-pl00.ecl:Boss00Boss1H_at2. Prism's parallel cursor check hashes both
+pl00.ecl:Boss00Boss1H_at2. Prismarine's parallel cursor check hashes both
 words in dispatch order. Interpreting a matching cursor as the same
 instruction also requires matching directory contents for that playfield.
 

@@ -4,12 +4,12 @@ $ErrorActionPreference = 'Stop'
 $stage = $null
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
-    $prismRevision = git rev-parse HEAD
-    if ($LASTEXITCODE) { throw 'Could not identify the Prism revision' }
-    $prismChanges = git status --porcelain
-    if ($LASTEXITCODE) { throw 'Could not check for local Prism changes' }
-    $buildId = $prismRevision.Substring(0, 8)
-    if ($prismChanges) {
+    $prismarineRevision = git rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Could not identify the Prismarine revision' }
+    $prismarineChanges = git status --porcelain
+    if ($LASTEXITCODE) { throw 'Could not check for local Prismarine changes' }
+    $buildId = $prismarineRevision.Substring(0, 8)
+    if ($prismarineChanges) {
         $buildId += '-dirty'
     }
 
@@ -27,25 +27,25 @@ try {
     if ((Get-FileHash -LiteralPath $loader).Hash -ne 'D374D4B9FEE99052D74B2F1899BB9DFF540E891F205B9434DBB4A04320A39A3C') {
         throw 'Unexpected th19loader binary'
     }
-    cargo build --locked --release --target x86_64-pc-windows-msvc -p prism-netplay --bin prism-versus
+    cargo build --locked --release --target x86_64-pc-windows-msvc -p prismarine-netplay --bin prismarine-versus
     if ($LASTEXITCODE) { throw 'Trial launcher build failed' }
-    cargo build --locked --release --target i686-pc-windows-msvc -p prism-th19 --features $adapterFeature
+    cargo build --locked --release --target i686-pc-windows-msvc -p prismarine-th19 --features $adapterFeature
     if ($LASTEXITCODE) { throw 'Trial module build failed' }
     $stageRoot = (Get-Item -LiteralPath 'target').FullName
     $stage = (New-Item -ItemType Directory -Path (Join-Path $stageRoot ('versus-package-' + [guid]::NewGuid()))).FullName
     $dist = (New-Item -ItemType Directory -Path dist -Force).FullName
-    $package = Join-Path $dist "Prism-Versus-Trial-win64-$buildId.zip"
+    $package = Join-Path $dist "Prismarine-Versus-Trial-win64-$buildId.zip"
     Copy-Item -LiteralPath $loader -Destination "$stage/th19loader.dll"
     Copy-Item -LiteralPath "$source/LICENSE" -Destination "$stage/th19loader-LICENSE.txt"
     git -C $source archive --format=zip "--output=$stage/th19loader-source.zip" $revision
     if ($LASTEXITCODE) { throw 'Could not include th19loader sources' }
-    Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/prism-versus.exe' -Destination $stage
-    Copy-Item -LiteralPath 'target/i686-pc-windows-msvc/release/prism_th19.dll' -Destination "$stage/th19_prism.dll"
-    Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/Prism-LICENSE.txt"
+    Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/prismarine-versus.exe' -Destination $stage
+    Copy-Item -LiteralPath 'target/i686-pc-windows-msvc/release/prismarine_th19.dll' -Destination "$stage/th19_prismarine.dll"
+    Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/Prismarine-LICENSE.txt"
     Copy-Item -LiteralPath 'docs/private-trial.md' -Destination "$stage/START-HERE.txt"
     @(
         $buildId
-        "Prism revision $prismRevision"
+        "Prismarine revision $prismarineRevision"
         "Adapter feature $adapterFeature"
     ) | Set-Content -LiteralPath "$stage/BUILD.txt" -Encoding ascii
     Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stage -File).FullName -DestinationPath $package -Force

@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ggrs::{Frame, Message, NonBlockingSocket};
-use prism_th19::movement::Sample;
+use prismarine_th19::movement::Sample;
 use serde::Serialize;
 
 use crate::rollback::{Buttons, MAX_PREDICTION, Rollback, Seat, Simulation, Tick};
 
-pub use prism_th19::simulation::{from_native, to_native};
+pub use prismarine_th19::simulation::{from_native, to_native};
 
 struct Replay<'a> {
     state: Sample,
@@ -291,8 +291,8 @@ fn verify_segment(start: u32, frames: &[Sample], report: &mut Report) -> Result<
     ))
 }
 
-use prism_th19::input::Poll;
-use prism_th19::movement::Movement;
+use prismarine_th19::input::Poll;
+use prismarine_th19::movement::Movement;
 
 pub fn initial() -> Sample {
     let player = Movement {

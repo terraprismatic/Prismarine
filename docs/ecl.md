@@ -60,8 +60,8 @@ objects, and a branch may never run.
   different paths. Hisami's `ExAttackFunc` uses laser instructions.
 
 To check the allocation sizes and child classes for this slot against
-the standalone executable, set `PRISM_TH19` to its directory and run
-`cargo test -p prism-th19 --target i686-pc-windows-msvc --features offline-lab ecl_1037 -- --ignored`.
+the standalone executable, set `PRISMARINE_TH19` to its directory and run
+`cargo test -p prismarine-th19 --target i686-pc-windows-msvc --features offline-lab ecl_1037 -- --ignored`.
 This checks all 19 factories, without running their updates or frees.
 
 The 17 stock STD headers match the decompiled quad counts (1–107).
@@ -111,7 +111,7 @@ and the 1043 implementation when tracing patch-specific state.
   duration. The patch also replaces shot data. A script-only fingerprint
   cannot establish compatibility. The private trial requires stock v1.10c.
 
-## Prism boundary
+## Prismarine boundary
 
 * `unsupported_attack` identifies a native priority 29 object. Read
   `side` (0 for P1), `controller_rva`, `class_rva` and `size` against

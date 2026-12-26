@@ -1,9 +1,9 @@
-use prism_netplay::{
+use prismarine_netplay::{
     compatibility::identify,
     game_process::{self, Process},
 };
-use prism_th19::layout;
-use prism_th19::observe::{Round, VersusJournal, update_tasks, word};
+use prismarine_th19::layout;
+use prismarine_th19::observe::{Round, VersusJournal, update_tasks, word};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ fn checked_game(pid: u32, seconds: u64) -> Result<(Process, usize), Box<dyn std:
 pub fn stage(pid: u32, seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
     let (process, base) = checked_game(pid, seconds)?;
     let until = Instant::now() + Duration::from_secs(seconds);
-    let mut history = prism_th19::stage::History::default();
+    let mut history = prismarine_th19::stage::History::default();
     let mut frames = 0usize;
     let mut errors = std::collections::BTreeMap::new();
     let mut peak = [0; 2];
@@ -110,7 +110,7 @@ pub fn stage(pid: u32, seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn observe(pid: u32, seconds: u64, delay: usize) -> Result<(), Box<dyn std::error::Error>> {
-    if !(1..=prism_netplay::rollback::MAX_PREDICTION).contains(&delay) {
+    if !(1..=prismarine_netplay::rollback::MAX_PREDICTION).contains(&delay) {
         return Err("Packet delay must be 1 through 8 ticks".into());
     }
     let (process, base) = checked_game(pid, seconds)?;
@@ -127,7 +127,7 @@ pub fn observe(pid: u32, seconds: u64, delay: usize) -> Result<(), Box<dyn std::
     let mut input_matches = 0u64;
     let mut input_mismatches = 0u64;
     let mut last_movement = None;
-    let mut trace = prism_netplay::th19_replay::Trace::default();
+    let mut trace = prismarine_netplay::th19_replay::Trace::default();
     while Instant::now() < until {
         if let Some(address) = word(&process, base + layout::ROUND_ROOT)
             && address != 0
@@ -146,7 +146,7 @@ pub fn observe(pid: u32, seconds: u64, delay: usize) -> Result<(), Box<dyn std::
             last_mode = mode;
         }
         if let Some(round) = Round::human_versus(&process, base) {
-            use prism_th19::versus::{self, Rules};
+            use prismarine_th19::versus::{self, Rules};
             let rules = Rules::read(&process, base);
             if last_rules != Some((round.address, rules)) {
                 let roster = versus::saved_roster(&process, base);

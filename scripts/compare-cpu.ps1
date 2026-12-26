@@ -7,7 +7,7 @@ $logs = foreach ($mode in 'control','first','second') {
     $result = & "$PSScriptRoot\run-lab.ps1" @test -CpuControl:($mode -eq 'control') -CpuCompare:($mode -ne 'control')
     $folder = $result | Where-Object { $_ -is [string] -and $_ -match 'lab-cpu-\d{8}-\d{6}$' }
     if (@($folder).Count -ne 1) { throw "Missing $mode archive" }
-    Join-Path $folder 'modules\prism-lab.jsonl'
+    Join-Path $folder 'modules\prismarine-lab.jsonl'
 }
 $logs
 python "$PSScriptRoot\verify-playback.py" @logs

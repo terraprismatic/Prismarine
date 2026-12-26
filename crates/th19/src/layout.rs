@@ -10,7 +10,7 @@ pub struct CallSite {
 }
 
 pub const UPDATE: CallSite = CallSite {
-    name: "prism_run_update",
+    name: "prismarine_run_update",
     rva: 0x0b7672,
     instruction: [0xe8, 0x89, 0xf9, 0x01, 0x00],
     target: 0x0d7000,
@@ -18,7 +18,7 @@ pub const UPDATE: CallSite = CallSite {
 };
 
 pub const DRAW: CallSite = CallSite {
-    name: "prism_run_draw",
+    name: "prismarine_run_draw",
     rva: 0x0b76eb,
     instruction: [0xe8, 0xb0, 0xfa, 0x01, 0x00],
     target: 0x0d71a0,
@@ -26,7 +26,7 @@ pub const DRAW: CallSite = CallSite {
 };
 
 pub const ALLOCATE: CallSite = CallSite {
-    name: "prism_allocate",
+    name: "prismarine_allocate",
     rva: 0x0d6ba2,
     instruction: [0xe8, 0x16, 0xc8, 0xf8, 0xff],
     target: 0x0633bd,
@@ -34,7 +34,7 @@ pub const ALLOCATE: CallSite = CallSite {
 };
 
 pub const FREE: CallSite = CallSite {
-    name: "prism_free",
+    name: "prismarine_free",
     rva: 0x0d6b13,
     instruction: [0xe8, 0xd5, 0xc8, 0xf8, 0xff],
     target: 0x0633ed,

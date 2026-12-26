@@ -1,4 +1,4 @@
-# Prism development
+# Prismarine development
 
 - Start with the affected subsystem. GGRS sessions, delay and prediction live in `crates/rollback`. TH19 inputs, state, checkpoints, simulation and native hooks live in `crates/th19/src`. The launcher, game process, rooms and signaling live in `src`.
 - Use `README.md` for builds, `docs/private-trial.md` for room trials, `docs/rollback.md` for desyncs and `docs/ecl.md` for scripts. Read the relevant section. Scope searches to source and tests. Inspect `games`, `udoalg v1.10c`, `dist`, `target` and recordings only when needed.

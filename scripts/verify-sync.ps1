@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-function Read-PrismRun([string]$Log, [string]$Mode, [bool]$IncludeClock=$false) {
+function Read-PrismarineRun([string]$Log, [string]$Mode, [bool]$IncludeClock=$false) {
     $summary = & "$PSScriptRoot\verify-network.ps1" -Log $Log -Mode $Mode -SinglePass:($SinglePass -and $Mode -ne 'reference')
     $rows = @(Get-Content -LiteralPath $Log | ForEach-Object { ConvertFrom-Json -InputObject $_ })
     $start = $rows | Where-Object event -eq network_start
@@ -34,13 +34,13 @@ function Read-PrismRun([string]$Log, [string]$Mode, [bool]$IncludeClock=$false) 
     if ($summary.States + 1 -ne $worlds.Count) { throw "Incomplete $Mode world history" }
     [pscustomobject]@{ Mode=$Mode; Ticks=@($rows | Where-Object event -eq network_tick); Start=$start; Summary=$summary; Worlds=$worlds; Process=$rows[0].pid }
 }
-function Assert-PrismEqual($Left, $Right, [string]$Context) {
+function Assert-PrismarineEqual($Left, $Right, [string]$Context) {
     $a = ConvertTo-Json -InputObject $Left -Compress -Depth 8
     $b = ConvertTo-Json -InputObject $Right -Compress -Depth 8
     if ($a -cne $b) { throw "Desync in $Context ($a vs $b)" }
 }
-$a = Read-PrismRun $HostLog 'host'
-$b = Read-PrismRun $GuestLog 'guest'
+$a = Read-PrismarineRun $HostLog 'host'
+$b = Read-PrismarineRun $GuestLog 'guest'
 $runs = @($a,$b)
 if ($a.Summary.Paired -ne $b.Summary.Paired -or ($RequirePair -and !$a.Summary.Paired)) {
     throw 'Expected a connected pair of games'
@@ -65,7 +65,7 @@ if ($a.Summary.Paired) {
     if ($a.Process -eq $b.Process -or $a.Summary.Pipeline -ne $b.Summary.Pipeline) {
         throw 'Inconsistent paired processes or delivery clocks'
     }
-    Assert-PrismEqual $a.Summary.FinalCounts $b.Summary.FinalCounts 'peer confirmation drain'
+    Assert-PrismarineEqual $a.Summary.FinalCounts $b.Summary.FinalCounts 'peer confirmation drain'
     # The remote counters in each trace must come from the actual opposite
     # seat, at exactly the negotiated number of ticks behind.
     foreach ($side in 0,1) {
@@ -80,12 +80,12 @@ if ($a.Summary.Paired) {
         }
     }
 }
-if ($ReferenceLog) { $runs += Read-PrismRun $ReferenceLog 'reference' ($a.Start.initial.PSObject.Properties.Name -contains 'native_frame') }
+if ($ReferenceLog) { $runs += Read-PrismarineRun $ReferenceLog 'reference' ($a.Start.initial.PSObject.Properties.Name -contains 'native_frame') }
 $through = [math]::Min($a.Summary.States,$b.Summary.States)
 if ($through -ne $a.Summary.Confirmed -or $through -ne $b.Summary.Confirmed) { throw 'Peers disagree on the confirmed prefix' }
 foreach ($run in $runs) {
     foreach ($field in 'seed','rules','frame','ticks','delay','base_rtt_ms') {
-        Assert-PrismEqual $a.Start.$field $run.Start.$field "$($run.Mode) setup $field"
+        Assert-PrismarineEqual $a.Start.$field $run.Start.$field "$($run.Mode) setup $field"
     }
 }
 # If the local input schedules end on different confirmation counts,
@@ -93,7 +93,7 @@ foreach ($run in $runs) {
 if ($ReferenceLog) {
     foreach ($peer in @($a,$b)) {
         for ($i=$through+1; $i -le $peer.Summary.States; $i++) {
-            Assert-PrismEqual $peer.Worlds[$i] $runs[2].Worlds[$i] "$($peer.Mode) reference tail $i"
+            Assert-PrismarineEqual $peer.Worlds[$i] $runs[2].Worlds[$i] "$($peer.Mode) reference tail $i"
         }
     }
 }
@@ -152,7 +152,7 @@ for ($i=0; $i -le $through; $i++) {
         $other = $run.Worlds[$i]
         if ($serialized -ceq (ConvertTo-Json -InputObject $other -Compress -Depth 8)) { continue }
         foreach ($field in $fields) {
-            Assert-PrismEqual $state.$field $other.$field "$($run.Mode) frame $frame $field"
+            Assert-PrismarineEqual $state.$field $other.$field "$($run.Mode) frame $frame $field"
         }
     }
     if ($state.bullets[0] + $state.bullets[1] -gt 0) { $active++ }

@@ -73,10 +73,10 @@ def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
 
 def replay_env(*, isolated=False, uncapped=False):
     env = {k: v for k, v in os.environ.items()
-           if not (isolated and k.upper().startswith("PRISM_"))
-           and k.upper() not in ("PRISM_LOADING_TEST", "PRISM_REPLAY_UNCAPPED", "PRISM_POST_MATCH")}
+           if not (isolated and k.upper().startswith("PRISMARINE_"))
+           and k.upper() not in ("PRISMARINE_LOADING_TEST", "PRISMARINE_REPLAY_UNCAPPED", "PRISMARINE_POST_MATCH")}
     if uncapped:
-        env["PRISM_REPLAY_UNCAPPED"] = "1"
+        env["PRISMARINE_REPLAY_UNCAPPED"] = "1"
     return env
 
 
@@ -85,8 +85,8 @@ def build(game, *, env=None):
         raise ValueError("Select a standalone v1.10c folder")
     root = Path(__file__).resolve().parents[1]
     target = root / "target"
-    for options in (["--target", "x86_64-pc-windows-msvc", "--bin", "prism-versus"],
-                    ["--target", "i686-pc-windows-msvc", "-p", "prism-th19",
+    for options in (["--target", "x86_64-pc-windows-msvc", "--bin", "prismarine-versus"],
+                    ["--target", "i686-pc-windows-msvc", "-p", "prismarine-th19",
                      "--features", "trial-replay"]):
         subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", target,
                         *options], cwd=root, env=env, check=True)
@@ -94,14 +94,14 @@ def build(game, *, env=None):
 
 
 def launch(target, out, game, picks, tape, env, *, log=None):
-    exe = out / "prism-versus.exe"
-    shutil.copyfile(target / "x86_64-pc-windows-msvc/release/prism-versus.exe", exe)
-    shutil.copyfile(target / "i686-pc-windows-msvc/release/prism_th19.dll", out / "th19_prism.dll")
+    exe = out / "prismarine-versus.exe"
+    shutil.copyfile(target / "x86_64-pc-windows-msvc/release/prismarine-versus.exe", exe)
+    shutil.copyfile(target / "i686-pc-windows-msvc/release/prismarine_th19.dll", out / "th19_prismarine.dll")
     shutil.copyfile(target / "juno-ref/target/i686-pc-windows-msvc/release/d3d9.dll", out / "th19loader.dll")
     recording = out / "rounds.json"
     recording.write_text(json.dumps(tape))
-    env = dict(env, PRISM_TH19=str(game.resolve()), PRISM_TRIAL_REPLAY=str(recording),
-               PRISM_TEST_PICKS=json.dumps(picks), PRISM_FULL_LOG="1")
+    env = dict(env, PRISMARINE_TH19=str(game.resolve()), PRISMARINE_TRIAL_REPLAY=str(recording),
+               PRISMARINE_TEST_PICKS=json.dumps(picks), PRISMARINE_FULL_LOG="1")
     return subprocess.run([exe, "--match-test"], cwd=out, env=env, stdout=log,
                           stderr=subprocess.STDOUT if log else None)
 
@@ -140,9 +140,9 @@ def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None
     if uncapped:
         print("Uncapped: correctness-only; ignore pacing and timing data", flush=True)
     if loading_test:
-        env["PRISM_LOADING_TEST"] = loading_test
+        env["PRISMARINE_LOADING_TEST"] = loading_test
     if post_match:
-        env['PRISM_POST_MATCH'] = post_match
+        env['PRISMARINE_POST_MATCH'] = post_match
     launch(target, out, game, picks, tape, env).check_returncode()
     archive = archive_path(out)
     if post_match:

@@ -106,7 +106,7 @@ unsafe extern "thiscall" fn world_factory(
 
 unsafe extern "C" fn world_free(ptr: *mut c_void) {
     let prior = WORLD_2_FREE.replace(ptr.addr());
-    unsafe { prism_free(ptr) };
+    unsafe { prismarine_free(ptr) };
     WORLD_2_FREE.set(prior);
 }
 
@@ -420,7 +420,7 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     let Ok(folder) = std::env::current_dir() else {
         return false;
     };
-    let Ok(mode) = std::fs::read_to_string(folder.join("modules/prism-lab.txt")) else {
+    let Ok(mode) = std::fs::read_to_string(folder.join("modules/prismarine-lab.txt")) else {
         return false;
     };
     use crate::stage::replay::Mode;
@@ -534,9 +534,9 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     let log = if (config.pair.is_some() || config.bridge.is_some())
         && marker.starts_with("offline-guest")
     {
-        "modules/prism-guest.jsonl"
+        "modules/prismarine-guest.jsonl"
     } else {
-        "modules/prism-lab.jsonl"
+        "modules/prismarine-lab.jsonl"
     };
     let _ = crate::probe::REPORT.set(folder.join(log));
     if !initialize() {
@@ -546,14 +546,14 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
         return false;
     };
     let mut sites = vec![
-        (layout::UPDATE, prism_run_update as *const ()),
-        (layout::DRAW, prism_run_draw as *const ()),
-        (layout::ALLOCATE, prism_allocate as *const ()),
-        (layout::FREE, prism_free as *const ()),
+        (layout::UPDATE, prismarine_run_update as *const ()),
+        (layout::DRAW, prismarine_run_draw as *const ()),
+        (layout::ALLOCATE, prismarine_allocate as *const ()),
+        (layout::FREE, prismarine_free as *const ()),
     ];
     #[cfg(feature = "trial-replay")]
     let (enabled, observe_bulk) = (
-        std::env::var_os("PRISM_ENEMY_ARENA").as_deref() == Some(std::ffi::OsStr::new("1")),
+        std::env::var_os("PRISMARINE_ENEMY_ARENA").as_deref() == Some(std::ffi::OsStr::new("1")),
         tracing_storage(),
     );
     #[cfg(all(feature = "enemy-arena", not(feature = "trial-replay")))]
@@ -576,8 +576,8 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
         #[cfg(feature = "trial-replay")]
         if !config.human
             && config.delay == Some(0)
-            && std::env::var_os("PRISM_TRIAL_REPLAY").is_some()
-            && std::env::var_os("PRISM_REPLAY_UNCAPPED").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_some()
+            && std::env::var_os("PRISMARINE_REPLAY_UNCAPPED").as_deref() == Some(std::ffi::OsStr::new("1"))
         {
             sites.push((FRAME_LOOP, replay_frame_loop as *const ()));
         }
@@ -692,8 +692,8 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     // the same application object in ECX and use the same task dispatcher.
     for (update, draw) in [(0xb5d90, 0xb5e32), (0xb60d9, 0xb6189), (0xb6547, 0xb65e5)] {
         for (mut site, rva, callback) in [
-            (layout::UPDATE, update, prism_run_update as *const ()),
-            (layout::DRAW, draw, prism_run_draw as *const ()),
+            (layout::UPDATE, update, prismarine_run_update as *const ()),
+            (layout::DRAW, draw, prismarine_run_draw as *const ()),
         ] {
             site.rva = rva;
             site.instruction[1..].copy_from_slice(&((site.target - rva - 5) as u32).to_le_bytes());
@@ -771,7 +771,7 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
             let release = if rva == 0x11c209 {
                 world_free
             } else {
-                prism_free
+                prismarine_free
             };
             sites.push((site, release as *const ()));
         }
@@ -847,7 +847,7 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
         let capacity = 512;
         #[cfg(feature = "trial-replay")]
         let capacity =
-            std::env::var("PRISM_ENEMY_CAPACITY").map_or(512, |v| v.parse().unwrap_or(0));
+            std::env::var("PRISMARINE_ENEMY_CAPACITY").map_or(512, |v| v.parse().unwrap_or(0));
         if !_registry.lock().unwrap().enemy.configure(capacity) {
             return false;
         }
@@ -961,7 +961,7 @@ fn allow_second_window(base: usize) -> bool {
 unsafe extern "C" fn delete_pool(ptr: *mut c_void, _len: usize) {
     // SAFETY: Exact two-argument caller above. Non-watched addresses
     // still reach the game's original unsized free.
-    unsafe { prism_free(ptr) }
+    unsafe { prismarine_free(ptr) }
 }
 
 // The poll at 0x13459f returns before the gameplay input task runs.

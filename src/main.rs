@@ -10,5 +10,5 @@ fn main() -> eframe::Result {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("The Prism launcher requires Windows. Use prism-check to inspect installations.");
+    eprintln!("The Prismarine launcher requires Windows. Use prismarine-check to inspect installations.");
 }

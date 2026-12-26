@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use prism_netplay::compatibility::{Manifest, identify};
-use prism_netplay::installation::{Installation, Profile, profiles};
+use prismarine_netplay::compatibility::{Manifest, identify};
+use prismarine_netplay::installation::{Installation, Profile, profiles};
 
 #[cfg(windows)]
 #[path = "../steam_observer.rs"]
@@ -21,15 +21,15 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    let help = "Usage:\n  prism-check benchmark\n  prism-check versus PID RULES.json\n  prism-check profiles GAME_FOLDER\n  prism-check inspect GAME_FOLDER [PROFILE]\n  prism-check compare LOCAL.json PEER.json\n  prism-check probe GAME_FOLDER PROFILE PRISM_TH19.dll STAGE_PARENT\n  prism-check stage-probe GAME_FOLDER Stock PRISM_TH19.dll STAGE_PARENT\n  prism-check rules-probe GAME_FOLDER PRISM_TH19.dll STAGE_PARENT RULES.json\n  prism-check rollback-layout GAME_FOLDER\n  prism-check observe PID SECONDS [PACKET_DELAY_TICKS]\n  prism-check stage PID SECONDS";
+    let help = "Usage:\n  prismarine-check benchmark\n  prismarine-check versus PID RULES.json\n  prismarine-check profiles GAME_FOLDER\n  prismarine-check inspect GAME_FOLDER [PROFILE]\n  prismarine-check compare LOCAL.json PEER.json\n  prismarine-check probe GAME_FOLDER PROFILE PRISMARINE_TH19.dll STAGE_PARENT\n  prismarine-check stage-probe GAME_FOLDER Stock PRISMARINE_TH19.dll STAGE_PARENT\n  prismarine-check rules-probe GAME_FOLDER PRISMARINE_TH19.dll STAGE_PARENT RULES.json\n  prismarine-check rollback-layout GAME_FOLDER\n  prismarine-check observe PID SECONDS [PACKET_DELAY_TICKS]\n  prismarine-check stage PID SECONDS";
     match args {
         #[cfg(windows)]
         [command, pid, path] if command == "versus" => {
-            use prism_th19::versus::{MatchCheck, Rules};
+            use prismarine_th19::versus::{MatchCheck, Rules};
             let rules: Rules = serde_json::from_reader(std::fs::File::open(path)?)?;
             rules.encode().ok_or("Invalid match rules")?;
             let (process, base, _) =
-                prism_netplay::game_process::verified(pid.to_string_lossy().parse()?)?;
+                prismarine_netplay::game_process::verified(pid.to_string_lossy().parse()?)?;
             let result = MatchCheck::inspect(&process, base, rules);
             println!(
                 "{}",
@@ -69,8 +69,8 @@ fn run(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
         [command, game] if command == "rollback-layout" => {
             let exe = Path::new(game).join("th19.exe");
             let bytes = std::fs::read(exe)?;
-            prism_th19::layout::verify_image(&bytes)?;
-            for site in prism_th19::layout::CALLS {
+            prismarine_th19::layout::verify_image(&bytes)?;
+            for site in prismarine_th19::layout::CALLS {
                 println!(
                     "{} RVA {:06x} calls {:06x}",
                     site.name, site.rva, site.target
@@ -117,16 +117,16 @@ fn run(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
             let path = stage.path().canonicalize()?;
             let mut command = stage.command();
             if restore_trial {
-                command.env("PRISM_STAGE_TRIAL", "1");
+                command.env("PRISMARINE_STAGE_TRIAL", "1");
             } else {
-                command.env_remove("PRISM_STAGE_TRIAL");
+                command.env_remove("PRISMARINE_STAGE_TRIAL");
             }
             let _launcher = command.spawn()?;
             stage.persist();
             println!("{}", path.display());
         }
         [command] if command == "benchmark" => {
-            for report in prism_netplay::th19_replay::benchmark()? {
+            for report in prismarine_netplay::th19_replay::benchmark()? {
                 println!("{}", serde_json::to_string(&report)?);
             }
         }

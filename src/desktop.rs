@@ -1,8 +1,8 @@
-use prism_netplay::link_test::{self, Metrics};
-use prism_netplay::lobby::{Entry, Listing, RoomPlan};
-use prism_netplay::rollback::{MAX_DELAY, recommended_delay};
-use prism_th19::versus::MatchCheck;
-use prism_th19::versus::{BARRIERS, CARDS, DIFFICULTIES, MINUTES, Rules};
+use prismarine_netplay::link_test::{self, Metrics};
+use prismarine_netplay::lobby::{Entry, Listing, RoomPlan};
+use prismarine_netplay::rollback::{MAX_DELAY, recommended_delay};
+use prismarine_th19::versus::MatchCheck;
+use prismarine_th19::versus::{BARRIERS, CARDS, DIFFICULTIES, MINUTES, Rules};
 use rand::seq::IndexedRandom;
 use std::fs;
 use std::path::PathBuf;
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use eframe::egui::{self, Color32, Frame, Margin, RichText, Stroke, Vec2};
-use prism_netplay::compatibility::{Manifest, identify};
-use prism_netplay::installation::{Installation, Profile, profiles};
-use prism_netplay::rooms::{self, Invite, Role, Route};
+use prismarine_netplay::compatibility::{Manifest, identify};
+use prismarine_netplay::installation::{Installation, Profile, profiles};
+use prismarine_netplay::rooms::{self, Invite, Role, Route};
 
 const ACCENT: Color32 = Color32::from_rgb(163, 225, 202);
 const SECONDARY: Color32 = Color32::from_rgb(161, 174, 188);
@@ -29,7 +29,7 @@ pub fn run() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Prism",
+        "Prismarine",
         options,
         Box::new(|creation| {
             let mut style = (*creation.egui_ctx.style()).clone();
@@ -109,7 +109,7 @@ impl Default for Launcher {
             peer: None,
             scan: None,
             notice: None,
-            room_server: std::env::var("PRISM_SIGNAL_URL")
+            room_server: std::env::var("PRISMARINE_SIGNAL_URL")
                 .unwrap_or_else(|_| rooms::DEFAULT_SIGNAL_URL.to_owned()),
             join_code: String::new(),
             room: None,
@@ -178,7 +178,7 @@ impl Launcher {
 
     fn load_peer(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Prism manifest", &["json"])
+            .add_filter("Prismarine manifest", &["json"])
             .pick_file()
         else {
             return;
@@ -186,7 +186,7 @@ impl Launcher {
         let result = (|| -> Result<Manifest, Box<dyn std::error::Error>> {
             let file = fs::File::open(path)?;
             if file.metadata()?.len() > 64 * 1024 {
-                return Err("The selected file is too large for a Prism manifest.".into());
+                return Err("The selected file is too large for a Prismarine manifest.".into());
             }
             Ok(serde_json::from_reader(file)?)
         })();
@@ -201,8 +201,8 @@ impl Launcher {
     fn save_manifest(&mut self) {
         let Some(install) = &self.install else { return };
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name("prism-install.json")
-            .add_filter("Prism manifest", &["json"])
+            .set_file_name("prismarine-install.json")
+            .add_filter("Prismarine manifest", &["json"])
             .save_file()
         else {
             return;
@@ -330,7 +330,7 @@ impl Launcher {
                                 let exe=manifest.executable;
                                 let rules=room.rules;
                                 let status=tokio::task::spawn_blocking(move||
-                                    prism_netplay::game_process::check_running(&path,exe,rules)
+                                    prismarine_netplay::game_process::check_running(&path,exe,rules)
                                 ).await.unwrap_or(MatchCheck::Unavailable);
                                 if let Err(e)=room.share_check(status).await { break e.to_string(); }
                                 publish(RoomUpdate::Checked(0,status));
@@ -404,7 +404,7 @@ impl eframe::App for Launcher {
         self.poll_room();
         egui::CentralPanel::default().frame(Frame::new().fill(context.style().visuals.panel_fill).inner_margin(Margin::same(26))).show(context, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(RichText::new("Prism").size(34.0).strong().color(ACCENT));
+                ui.label(RichText::new("Prismarine").size(34.0).strong().color(ACCENT));
                 ui.label(RichText::new("Touhou 19 · Unfinished Dream of All Living Ghost").size(15.0).color(SECONDARY));
                 ui.add_space(16.0);
                 card().show(ui, |ui| {
@@ -447,7 +447,7 @@ impl eframe::App for Launcher {
                             ui.colored_label(WARNING, "This executable is unrecognized.");
                         }
                         if install.has_local_d3d9 {
-                            ui.label(RichText::new("Detected a local Direct3D loader. Prism uses an isolated game copy.").color(SECONDARY));
+                            ui.label(RichText::new("Detected a local Direct3D loader. Prismarine uses an isolated game copy.").color(SECONDARY));
                         }
                     }
                 });
@@ -823,7 +823,7 @@ impl Launcher {
 
 fn save_rules(rules: Rules) {
     if let Some(path) = rfd::FileDialog::new()
-        .set_file_name("prism-rules.json")
+        .set_file_name("prismarine-rules.json")
         .save_file()
         && let Err(error) = fs::write(
             path,

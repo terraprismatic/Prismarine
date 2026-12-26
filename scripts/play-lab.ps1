@@ -22,14 +22,14 @@ if ($Fire) {
         Start-Sleep -Milliseconds 250
     }
     if ($state -ne 'Round') { throw 'Waiting for manual round start' }
-    $scan = [byte][PrismLabMenu]::MapVirtualKeyW(90, 0)
+    $scan = [byte][PrismarineLabMenu]::MapVirtualKeyW(90, 0)
     if (!$process.HasExited -and $process.MainWindowHandle -ne [IntPtr]::Zero -and
-        [PrismLabMenu]::GetForegroundWindow() -eq $process.MainWindowHandle) {
-        [PrismLabMenu]::keybd_event(90,$scan,0,[UIntPtr]::Zero)
+        [PrismarineLabMenu]::GetForegroundWindow() -eq $process.MainWindowHandle) {
+        [PrismarineLabMenu]::keybd_event(90,$scan,0,[UIntPtr]::Zero)
         try {
             for ($i=0; $i -lt 450; $i++) {
-                if ($process.WaitForExit(100) -or [PrismLabMenu]::GetForegroundWindow() -ne $process.MainWindowHandle) { break }
+                if ($process.WaitForExit(100) -or [PrismarineLabMenu]::GetForegroundWindow() -ne $process.MainWindowHandle) { break }
             }
-        } finally { [PrismLabMenu]::keybd_event(90,$scan,2,[UIntPtr]::Zero) }
+        } finally { [PrismarineLabMenu]::keybd_event(90,$scan,2,[UIntPtr]::Zero) }
     }
 }

@@ -1,12 +1,12 @@
-use prism_th19::versus::{MatchCheck, Rules};
+use prismarine_th19::versus::{MatchCheck, Rules};
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use crate::compatibility::{Fingerprint, identify};
-use prism_th19::layout;
-use prism_th19::observe::GameMemory;
+use prismarine_th19::layout;
+use prismarine_th19::observe::GameMemory;
 
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};

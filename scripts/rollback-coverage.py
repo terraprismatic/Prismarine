@@ -748,7 +748,7 @@ if __name__ == '__main__':
     parser.add_argument('--arena-baseline', type=Path,
                         help='require complete damage lifetimes and compare both peers to this host ZIP')
     parser.add_argument('--require-rematch-reuse', action='store_true',
-                        help='require reclaimed slot reuse against a native PRISM_DAMAGE_REMATCH control')
+                        help='require reclaimed slot reuse against a native PRISMARINE_DAMAGE_REMATCH control')
     args = parser.parse_args()
     if args.require_rematch_reuse and not args.arena_baseline:
         parser.error('--require-rematch-reuse requires --arena-baseline')
