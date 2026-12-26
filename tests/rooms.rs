@@ -48,9 +48,10 @@ async fn private_code_connects_stock_editions() -> prismarine_netplay::trial::Re
             .unwrap(),
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let host = pairing::connect(
+    let host = pairing::connect_named(
         &a,
         None,
+        "Host Alice",
         |p| match p {
             Progress::Code(c) => tx.send(c).unwrap(),
             Progress::Stage(s) => println!("Host {s}"),
@@ -59,9 +60,10 @@ async fn private_code_connects_stock_editions() -> prismarine_netplay::trial::Re
     );
     let guest = async {
         let c = rx.recv().await.unwrap();
-        pairing::connect(
+        pairing::connect_named(
             &b,
             Some(&c),
+            "Guest Bob",
             |p| {
                 if let Progress::Stage(s) = p {
                     println!("Guest {s}")
@@ -72,6 +74,8 @@ async fn private_code_connects_stock_editions() -> prismarine_netplay::trial::Re
         .await
     };
     let (mut h, mut g) = tokio::try_join!(host, guest)?;
+    assert_eq!(h.peer_name, "Guest Bob");
+    assert_eq!(g.peer_name, "Host Alice");
     h.compatibility.clone()?;
     g.compatibility.clone()?;
     use prismarine_netplay::trial::Trial;
@@ -105,6 +109,89 @@ async fn private_code_connects_stock_editions() -> prismarine_netplay::trial::Re
     h.close().await;
     g.close().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn named_pairing_rejects_invalid_username_before_signaling() {
+    let result = prismarine_netplay::pairing::connect_named(
+        &manifest(),
+        None,
+        "invalid/name",
+        |_| panic!("invalid username must not start pairing"),
+        std::future::pending(),
+    )
+    .await;
+    assert!(matches!(result, Err(error) if error.to_string().contains("for your name")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_selection_is_pinned_over_peer_control_channel() {
+    use prismarine_netplay::lobby::{Listing, RoomPlan};
+    use prismarine_netplay::rooms::{Invitation, RoomError, direct};
+    use prismarine_th19::versus::Rules;
+    use tokio::sync::oneshot;
+
+    let install = manifest();
+    let rules = Rules::default();
+    let selected = Listing::new("Moonlight Versus".into(), &install, rules);
+    let mut other_install = install.clone();
+    other_install.game_data = Fingerprint([2; 32]);
+    let other_rules = Rules { wins: 1, ..rules };
+    // Direct SDP exchange bypasses the directory's own listing check.
+    for (title, host_install, host_rules) in [
+        (Some("Sunrise Versus"), &install, rules),
+        (None, &install, rules),
+        (Some(selected.name.as_str()), &other_install, rules),
+        (Some(selected.name.as_str()), &install, other_rules),
+    ] {
+        let invite = Invite::generate();
+        let host = RoomPlan {
+            name: "Mystia".into(),
+            rules: host_rules,
+            public: title.map(|title| Listing::new(title.into(), host_install, host_rules)),
+            ..RoomPlan::private(Role::Host, invite.clone())
+        };
+        let guest = RoomPlan {
+            name: "Yukari".into(),
+            public: Some(selected.clone()),
+            ..RoomPlan::private(Role::Guest, invite)
+        };
+        let (offer, read_offer) = oneshot::channel();
+        let (answer, read_answer) = oneshot::channel();
+        let host = async {
+            let result = direct(
+                host,
+                host_install,
+                Invitation {
+                    outgoing: offer,
+                    incoming: read_answer,
+                },
+                None,
+            )
+            .await;
+            assert!(result.is_err());
+            std::future::pending::<()>().await;
+        };
+        let guest = direct(
+            guest,
+            &install,
+            Invitation {
+                outgoing: answer,
+                incoming: read_offer,
+            },
+            None,
+        );
+        // The guest owns the verdict; don't wait for the host's agreement timeout.
+        let verdict = tokio::select! {
+            _ = host => unreachable!(),
+            result = tokio::time::timeout(Duration::from_secs(8), guest) => result.unwrap(),
+        };
+        let error = verdict.err().expect("guest accepted a changed listing");
+        assert!(
+            matches!(&error, RoomError::Protocol(reason) if reason == "Host settings changed since the room was listed."),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -300,7 +387,7 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
         wins: 3,
         ..Rules::default()
     };
-    let listing = Listing::new("Mystia".into(), &stock, rules);
+    let listing = Listing::new("Moonlight Versus".into(), &stock, rules);
     let mut other = stock.clone();
     other.patches.push(PatchIdentity {
         id: "SuperChrim/Th19Balance".into(),
@@ -318,7 +405,7 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
             } else {
                 Invite::parse("  Red moon ").unwrap()
             },
-            name: listing.name.clone(),
+            name: "Mystia".into(),
             rules,
             public: public.then_some(listing.clone()),
         };
@@ -382,6 +469,7 @@ async fn directory_hides_private_full_and_cancelled_rooms_and_pins_rules() {
     assert_eq!(guest.rules, rules);
     assert_eq!(public.rules, rules);
     assert_eq!(public.peer_name, "Yukari");
+    assert_eq!(guest.peer_name, "Mystia");
     assert!(guest.ping > Duration::ZERO);
     wait_for(0).await;
     use prismarine_th19::versus::MatchCheck;

@@ -185,12 +185,13 @@ impl Mailbox {
     // manifest exchange while the other is still waiting for SCTP.
     async fn link(
         &mut self,
-        role: Role,
+        plan: &RoomPlan,
         manifest: &Manifest,
         challenge: [u8; 16],
         progress: &impl Fn(Progress),
         deadlines: &[Duration],
     ) -> Result<ConnectedRoom> {
+        let role = plan.role;
         let stun = std::env::var("PRISMARINE_STUN_URL")
             .unwrap_or_else(|_| "stun:stun.l.google.com:19302".into());
         for (index, &deadline) in deadlines.iter().enumerate() {
@@ -205,7 +206,7 @@ impl Mailbox {
             let (outgoing, receive) = oneshot::channel::<String>();
             let (reply, incoming) = oneshot::channel::<String>();
             let direct = rooms::direct(
-                RoomPlan::private(role, Invite::generate()),
+                plan.clone(),
                 manifest,
                 Invitation { outgoing, incoming },
                 (!stun.is_empty()).then(|| stun.clone()),
@@ -280,20 +281,32 @@ pub async fn connect(
     progress: impl Fn(Progress),
     cancel: impl Future<Output = ()>,
 ) -> Result<ConnectedRoom> {
+    connect_named(manifest, guest_code, "Player", progress, cancel).await
+}
+
+/// Connect to a private room with a validated name shared only over WebRTC.
+pub async fn connect_named(
+    manifest: &Manifest,
+    guest_code: Option<&str>,
+    name: &str,
+    progress: impl Fn(Progress),
+    cancel: impl Future<Output = ()>,
+) -> Result<ConnectedRoom> {
     let role = if guest_code.is_some() {
         Role::Guest
     } else {
         Role::Host
     };
+    let mut plan = RoomPlan::private(role, Invite::generate());
+    plan.name = name.to_owned();
+    plan.validate(manifest)?;
     if let Ok(url) = std::env::var("PRISMARINE_SIGNAL_URL") {
-        let invite = if let Some(code) = guest_code {
-            Invite::parse(code)?
+        if let Some(code) = guest_code {
+            plan.invite = Invite::parse(code)?;
         } else {
-            let invite = Invite::generate();
-            progress(Progress::Code(invite.as_str().to_owned()));
-            invite
-        };
-        return Ok(rooms::connect_until(&url, invite, role, manifest, cancel).await?);
+            progress(Progress::Code(plan.invite.as_str().to_owned()));
+        }
+        return Ok(rooms::open(&url, plan, manifest, cancel).await?);
     }
     let key = match guest_code {
         Some(code) => Key::parse(code)?,
@@ -318,7 +331,7 @@ pub async fn connect(
             challenge
         };
         m.link(
-            role,
+            &plan,
             manifest,
             challenge,
             &progress,
@@ -363,10 +376,14 @@ mod tests {
         };
         let host_timeouts = [Duration::ZERO, limit];
         let guest_timeouts = [Duration::from_secs(2), limit];
+        let mut host_plan = RoomPlan::private(Role::Host, Invite::generate());
+        host_plan.name = "Host Alice".into();
+        let mut guest_plan = RoomPlan::private(Role::Guest, Invite::generate());
+        guest_plan.name = "Guest Bob".into();
         let (a, b) = tokio::try_join!(
-            host.link(Role::Host, &manifest, challenge, &progress, &host_timeouts),
+            host.link(&host_plan, &manifest, challenge, &progress, &host_timeouts),
             guest.link(
-                Role::Guest,
+                &guest_plan,
                 &manifest,
                 challenge,
                 &progress,
@@ -374,6 +391,8 @@ mod tests {
             )
         )?;
         assert_eq!(retries.into_inner(), 2);
+        assert_eq!(a.peer_name, guest_plan.name);
+        assert_eq!(b.peer_name, host_plan.name);
         assert_eq!(a.peer_manifest, manifest);
         assert_eq!(b.peer_manifest, manifest);
         tokio::join!(a.close(), b.close());

@@ -85,6 +85,8 @@ pub enum Join {
 struct Hello {
     manifest: Manifest,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     proposed: Option<Rules>,
     roster: u32,
 }
@@ -555,6 +557,11 @@ async fn connect_peer(
     let json = serde_json::to_string(&Hello {
         manifest: manifest.clone(),
         name: plan.name.clone(),
+        title: plan
+            .public
+            .as_ref()
+            .filter(|_| role == Role::Host)
+            .map(|listing| listing.name.clone()),
         roster: FULL_ROSTER,
         proposed: (role == Role::Host).then_some(plan.rules),
     })?;
@@ -578,10 +585,14 @@ async fn connect_peer(
     let Hello {
         manifest: peer_manifest,
         name: peer_name,
+        title,
         roster,
         proposed,
     } = serde_json::from_slice(&peer_manifest)?;
     if !lobby::valid_name(&peer_name)
+        || title
+            .as_deref()
+            .is_some_and(|title| role != Role::Guest || !lobby::valid_name(title))
         || roster != FULL_ROSTER
         || proposed.is_some() != (role == Role::Guest)
     {
@@ -596,7 +607,7 @@ async fn connect_peer(
     if rules.encode().is_none()
         || (role == Role::Guest
             && plan.public.as_ref().is_some_and(|selected| {
-                *selected != Listing::new(peer_name.clone(), &peer_manifest, rules)
+                title.is_none_or(|title| *selected != Listing::new(title, &peer_manifest, rules))
             }))
     {
         control.send_text("rejected").await?;

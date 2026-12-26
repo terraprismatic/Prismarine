@@ -11,6 +11,7 @@ pub const LIMIT: usize = 256;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
+    /// Public room title, independent of the host's username.
     pub name: String,
     pub executable: Fingerprint,
     pub balance: String,
@@ -75,6 +76,7 @@ pub struct Entry {
 pub struct RoomPlan {
     pub role: Role,
     pub invite: Invite,
+    /// Username shared with the peer over the control channel.
     pub name: String,
     pub rules: Rules,
     /// The guest pins exactly the selected advertisement. The host publishes
@@ -106,7 +108,7 @@ impl RoomPlan {
         if let Some(listing) = &self.public
             && (!listing.compatible(manifest)
                 || self.rules != listing.rules
-                || (self.role == Role::Host && self.name != listing.name))
+                || (self.role == Role::Host && manifest.executable != listing.executable))
         {
             return Err(RoomError::Protocol(
                 "The public room does not match this installation or selection.".into(),
