@@ -558,13 +558,19 @@ impl Session {
     }
 
     fn status(&self, message: impl Into<String>) {
-        let line = message.into();
+        let mut line = message.into();
         let _ = writeln!(
             &self.log,
             "[{:>6.2}s] {line}",
             self.began.elapsed().as_secs_f64()
         );
         println!("{line}");
+        // Keep the pacing counters in session.txt, not the launcher status bar.
+        if (line.starts_with("Frame ") || line.starts_with("Guest  Frame "))
+            && let Some(at) = line.find("   ahead=")
+        {
+            line.truncate(at);
+        }
         let _ = self.events.send(Event::Status(line));
     }
 

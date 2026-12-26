@@ -4,7 +4,7 @@
 //! A separate authenticated loopback stream serves the local Steam adapter.
 use crate::rooms::{ConnectedRoom, Role};
 use bincode::Options;
-use prismarine_rollback::{Rollback, Seat, Tick, recommended_delay};
+use prismarine_rollback::{Rollback, Seat, Tick, WaitRecommendations, recommended_delay};
 use prismarine_th19::bridge::{MOVEMENT, Selection, VICTORY_TICKS};
 use prismarine_th19::{
     bridge::{Digest, LIMIT, Pick, ROUND_LIMIT, Request, Score, TEST_TICKS, VERSION, WorldCheck},
@@ -467,6 +467,8 @@ impl Trial {
         let mut frame = 0;
         let mut peak = 0;
         let mut stalls = 0;
+        let mut pacing = PacingWindow::default();
+        session.take_wait_recommendations();
         let mut deadline = Instant::now();
         let mut report_time = Instant::now();
         loop {
@@ -555,7 +557,9 @@ impl Trial {
             // GGRS reports that this machine is leading the other player.
             let interval = session.tick_interval();
             if interval > Duration::from_secs_f64(1. / 60.) && deadline > Instant::now() {
+                let sleep_start = Instant::now();
                 tokio::time::sleep_until(deadline.into()).await;
+                pacing.record_sleep(sleep_start.elapsed());
             }
             deadline = Instant::now() + interval;
             let start = Instant::now();
@@ -586,14 +590,21 @@ impl Trial {
                 session
                     .game()
                     .decision(frame, usize::from(depth), ledger.matched, wait_us)?;
+            pacing.record_advance(
+                session.frames_ahead(),
+                wait_us,
+                frame + 1 - decision.confirmed,
+                decision.redo.len(),
+            );
             decision.warning = ledger.first.clone();
             send(stream, &decision).await?;
             peak = peak.max(depth);
             stalls += u32::from(wait_us != 0);
             frame += 1;
             if frame % 60 == 0 {
+                let pacing = pacing.take(session.take_wait_recommendations());
                 status(format!(
-                    "Frame {frame}   {:.1} Hz   RTT {} ms   delay {}   peak rollback {peak}   waits {stalls}   compared {}   mismatches {}",
+                    "Frame {frame}   {:.1} Hz   RTT {} ms   delay {}   peak rollback {peak}   waits {stalls}   compared {}   mismatches {}   {pacing}",
                     60. / report_time.elapsed().as_secs_f64(),
                     session.ping_ms().unwrap_or(room.ping.as_millis()),
                     self.delay,
@@ -605,6 +616,55 @@ impl Trial {
                 report_time = Instant::now();
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct PacingWindow {
+    ahead: Option<(i32, i32)>,
+    sleep_calls: u32,
+    sleep_elapsed: Duration,
+    wait_us: u64,
+    unconfirmed: usize,
+    corrected: usize,
+    recommendations: WaitRecommendations,
+}
+
+impl PacingWindow {
+    fn record_sleep(&mut self, elapsed: Duration) {
+        self.sleep_calls += 1;
+        self.sleep_elapsed += elapsed;
+    }
+
+    fn record_advance(&mut self, ahead: i32, wait_us: u64, unconfirmed: usize, corrected: usize) {
+        let (min, max) = self.ahead.unwrap_or((ahead, ahead));
+        self.ahead = Some((min.min(ahead), max.max(ahead)));
+        self.wait_us += wait_us;
+        self.unconfirmed += unconfirmed;
+        self.corrected += corrected;
+    }
+
+    fn take(&mut self, recommendations: WaitRecommendations) -> Self {
+        let mut window = std::mem::take(self);
+        window.recommendations = recommendations;
+        window
+    }
+}
+
+impl std::fmt::Display for PacingWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (min, max) = self.ahead.unwrap_or_default();
+        write!(
+            f,
+            "ahead={min}..{max} rec={}/{} pace_calls={} pace_us={} wait_us={} unconfirmed={} corrected={}",
+            self.recommendations.seen,
+            self.recommendations.accepted,
+            self.sleep_calls,
+            self.sleep_elapsed.as_micros(),
+            self.wait_us,
+            self.unconfirmed,
+            self.corrected,
+        )
     }
 }
 
@@ -767,6 +827,25 @@ pub async fn send(stream: &mut TcpStream, value: &impl Serialize) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pacing_window_sums_and_resets() {
+        let mut window = PacingWindow::default();
+        window.record_advance(-2, 0, 0, 1);
+        window.record_sleep(Duration::from_nanos(1_600));
+        window.record_sleep(Duration::from_nanos(2_600));
+        window.record_advance(-5, 12, 3, 2);
+        window.record_advance(-3, 8, 2, 0);
+        let summary = window.take(WaitRecommendations {
+            seen: 3,
+            accepted: 1,
+        });
+        assert_eq!(summary.to_string(), "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3");
+
+        window.record_advance(2, 0, 0, 0);
+        let summary = window.take(WaitRecommendations::default());
+        assert_eq!(summary.to_string(), "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0");
+    }
 
     fn sample(n: u8) -> WorldCheck {
         WorldCheck {
@@ -1113,13 +1192,29 @@ mod integration {
         assert_eq!(host.match_id, guest.match_id);
         assert_eq!(host.picks, [Pick::DEFAULTS[1], Pick::DEFAULTS[0]]);
         assert_eq!(host.picks, guest.picks);
+        let mut statuses = [0; 2];
+        let [host_statuses, guest_statuses] = &mut statuses;
+        let check_status = |line: String, count: &mut usize| {
+            if line.starts_with("Frame ") {
+                assert!(line.contains("   mismatches "));
+                assert!(line.contains("   ahead="));
+                for label in [
+                    " rec=", " pace_calls=", " pace_us=", " wait_us=", " unconfirmed=", " corrected=",
+                ] {
+                    assert!(line.contains(label), "Missing {label} in {line}");
+                }
+                *count += 1;
+            }
+        };
         let (left, right, _, _) = tokio::try_join!(
-            host.run(&mut a, |_| {}),
-            guest.run(&mut b, |_| {}),
+            host.run(&mut a, |line| check_status(line, host_statuses)),
+            guest.run(&mut b, |line| check_status(line, guest_statuses)),
             client(&host, 0),
             client(&guest, 1)
         )?;
         assert_eq!(left, right);
+        assert_eq!(statuses[0], statuses[1]);
+        assert!(statuses[0] > 0);
         if ticks == ROUND_LIMIT {
             assert_eq!(left.compared, 180);
             assert_eq!(left.mismatches, if inject { 3 } else { 0 });

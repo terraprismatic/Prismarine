@@ -126,6 +126,23 @@ where
         .with_fps(FPS)
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WaitRecommendations {
+    pub seen: u64,
+    pub accepted: u64,
+}
+
+impl WaitRecommendations {
+    fn record(&mut self, accepted: bool) {
+        self.seen += 1;
+        self.accepted += u64::from(accepted);
+    }
+
+    fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
 pub struct Rollback<S: Simulation, A: Clone + Eq + std::hash::Hash + std::fmt::Debug + 'static> {
     game: S,
     session: P2PSession<Rules<S::Snapshot, A>>,
@@ -133,6 +150,7 @@ pub struct Rollback<S: Simulation, A: Clone + Eq + std::hash::Hash + std::fmt::D
     frame: Frame,
     confirmed: Frame,
     pace_until: Frame,
+    wait_recommendations: WaitRecommendations,
     ended: bool,
     initial_delay: Option<u8>,
 }
@@ -170,6 +188,7 @@ where
             frame: 0,
             confirmed: -1,
             pace_until: 0,
+            wait_recommendations: WaitRecommendations::default(),
             ended: false,
             initial_delay: Some(delay),
         })
@@ -193,6 +212,15 @@ where
             .network_stats(1 - self.seat.local())
             .ok()
             .map(|stats| stats.ping)
+    }
+
+    /// Read and reset the recommendation counts without affecting pacing.
+    pub fn take_wait_recommendations(&mut self) -> WaitRecommendations {
+        self.wait_recommendations.take()
+    }
+
+    pub fn frames_ahead(&self) -> i32 {
+        self.session.frames_ahead()
     }
 
     /// Spread a clock correction over multiple renders. Never skip a burst
@@ -249,12 +277,14 @@ where
                         peer: remote_checksum,
                     });
                 }
-                GgrsEvent::WaitRecommendation { skip_frames }
-                    if stats.is_some_and(|s| {
-                        s.local_frames_behind < 0 && s.remote_frames_behind > 0
-                    }) =>
-                {
-                    self.pace_until = self.frame.saturating_add(16 * skip_frames.min(3) as Frame);
+                GgrsEvent::WaitRecommendation { skip_frames } => {
+                    let accepted = stats
+                        .is_some_and(|s| s.local_frames_behind < 0 && s.remote_frames_behind > 0);
+                    self.wait_recommendations.record(accepted);
+                    if accepted {
+                        self.pace_until =
+                            self.frame.saturating_add(16 * skip_frames.min(3) as Frame);
+                    }
                 }
                 _ => {}
             }
@@ -418,4 +448,33 @@ pub fn packet_codec() -> impl Options {
         .with_fixint_encoding()
         .with_limit(MAX_INPUT_PACKET as u64)
         .reject_trailing_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_recommendations_count_rejections_and_reset() {
+        let mut counts = WaitRecommendations::default();
+        counts.record(false);
+        counts.record(true);
+        counts.record(false);
+        assert_eq!(
+            counts.take(),
+            WaitRecommendations {
+                seen: 3,
+                accepted: 1
+            }
+        );
+        assert_eq!(counts.take(), WaitRecommendations::default());
+        counts.record(true);
+        assert_eq!(
+            counts.take(),
+            WaitRecommendations {
+                seen: 1,
+                accepted: 1
+            }
+        );
+    }
 }

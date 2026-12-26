@@ -58,6 +58,25 @@ the lower median `total_us`. This implicates relative timing more than input
 frequency; these logs alone cannot separate network asymmetry, machine speed
 and pacing. Repeat the same picks and delay with host and guest reversed.
 
+### Read the launcher pacing counters
+
+New builds append counters to each complete 60-advance `Frame` line in
+`session.txt`. They reset every window, not every second. Compare by round
+and frame, not the two machines' wall clocks.
+
+- `ahead=min..max` samples the signed GGRS estimate after each advance.
+  Positive means this seat is estimated ahead. GGRS 0.13 averages 30 samples
+  and recommends waiting at a lead of at least three frames. `rec=seen/accepted`
+  counts the advisories delivered and those passing Prismarine's sign check.
+- `pace_calls` and `pace_us` count and time actual pacing sleeps. An accepted
+  advisory does not guarantee a sleep if TH19 already missed the deadline.
+  `wait_us` totals time in the separate input-wait path (`waits` counts polls).
+- `unconfirmed` sums outstanding updates **including** the proposed update
+  after each advance. Divide by 60 for a mean. Unlike compact-log prior
+  backlog this distinguishes zero from one outstanding tick. `corrected`
+  sums ticks requested for replay; the native `network_corrected` events
+  establish which passes were actually adopted.
+
 ## Native replay batches
 
 ```powershell
