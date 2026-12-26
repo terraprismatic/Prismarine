@@ -729,7 +729,7 @@ async fn exchange(room: &mut ConnectedRoom, note: Note) -> Result<Note> {
     .map_err(|_| "Peer agreement timed out")?
 }
 
-async fn read<T: DeserializeOwned>(stream: &mut TcpStream) -> Result<T> {
+pub async fn read<T: DeserializeOwned>(stream: &mut TcpStream) -> Result<T> {
     timeout(SETUP, async {
         let len = stream.read_u16_le().await? as usize;
         if !(1..=LIMIT).contains(&len) {
@@ -745,7 +745,7 @@ async fn read<T: DeserializeOwned>(stream: &mut TcpStream) -> Result<T> {
     .await
     .map_err(|_| "Local game stopped responding")?
 }
-async fn send(stream: &mut TcpStream, value: &impl Serialize) -> Result<()> {
+pub async fn send(stream: &mut TcpStream, value: &impl Serialize) -> Result<()> {
     let data = bincode::DefaultOptions::new()
         .with_limit(LIMIT as u64)
         .serialize(value)?;

@@ -1,4 +1,4 @@
-use prismarine_netplay::{
+    use prismarine_netplay::{
     compatibility::{Manifest, identify},
     game_process::running_games,
     installation::{Installation, Profile},
@@ -18,6 +18,7 @@ use std::{
 use tokio::{sync::oneshot, time::sleep};
 
 mod display;
+mod lobby;
 mod memory;
 mod ui;
 
@@ -118,7 +119,7 @@ impl Setup {
 
     async fn launch(
         &self,
-        first: &Trial,
+        marker: &str,
         same_folder_guest: Option<&Trial>,
         paired_guest: bool,
         started: &mut bool,
@@ -138,7 +139,7 @@ impl Setup {
             started: false,
         };
         staging.create(MODULE, &self.adapter)?;
-        staging.create(MARKER, first.marker()?.as_bytes())?;
+        staging.create(MARKER, marker.as_bytes())?;
         staging.create(PROXY, &self.loader)?;
         if let Some(steam) = &self.steam {
             Command::new(steam.join("steam.exe"))
@@ -151,7 +152,7 @@ impl Setup {
         }
         staging.started = true;
         *started = true;
-        let first_log = if first.marker()?.starts_with("offline-host") {
+        let first_log = if marker.starts_with("offline-host") || marker.starts_with("title-lobby\n") {
             HOST
         } else {
             GUEST
@@ -191,7 +192,10 @@ impl Setup {
     }
 
     async fn archive(&self, logs: &Path, setup: &LogSetup, failure: Option<&str>) -> Result<()> {
-        let match_id = setup.id;
+        self.collect(logs, Some(setup), failure, "host").await
+    }
+
+    async fn collect(&self, logs: &Path, setup: Option<&LogSetup>, failure: Option<&str>, first_role: &str) -> Result<()> {
         let start = Instant::now();
         while !running_games()?.is_empty() {
             if start.elapsed() > Duration::from_secs(30) {
@@ -213,9 +217,17 @@ impl Setup {
         {
             return Err("Files changed during the test. Check the game directory manually.".into());
         }
-        for (name, role) in [(HOST, "host"), (GUEST, "guest")] {
+        for (name, role) in [(HOST, first_role), (GUEST, "guest")] {
             let source = self.game.join(name);
             if source.try_exists()? {
+                let Some(setup) = setup else {
+                    // A cancelled title menu has no match ID or gameplay tape.
+                    let attempt = logs.join(format!("attempt-{:016x}-menu.jsonl", rand::random::<u64>()));
+                    fs::copy(&source, attempt)?;
+                    fs::remove_file(source)?;
+                    continue;
+                };
+                let match_id = setup.id;
                 let path = match_log(logs, match_id, role);
                 let mut out = gzip(&path)?;
                 let mut replay = gzip(&input_log(logs, match_id, role))?;
@@ -487,6 +499,7 @@ struct LogSetup {
 }
 
 enum Mode {
+    Menu(Option<u8>),
     Host(Option<u8>),
     Join(String),
     Local { full: bool },
@@ -499,6 +512,7 @@ enum Event {
     Code(String),
     Status(String),
     Starting,
+    Connected,
     Done(std::result::Result<Outcome, String>),
 }
 
@@ -587,11 +601,52 @@ impl Session {
         }
     }
 
+    async fn play_menu(
+        &mut self,
+        setup: &Setup,
+        username: &str,
+        delay: Option<u8>,
+        mut cancel: oneshot::Receiver<()>,
+        log_role: &mut &'static str,
+    ) -> Result<Outcome> {
+        let url = env::var("PRISMARINE_SIGNAL_URL")?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let token = rand::random::<u128>();
+        let port = listener.local_addr()?.port();
+        let marker = lobby_marker(port, token);
+        let mut started = false;
+        let mut details = None;
+        let result: Result<Outcome> = async {
+            setup.launch(&marker, None, false, &mut started).await?;
+            self.status("Choose Prismarine on the TH19 title screen");
+            let _ = self.events.send(Event::Starting);
+            let (mut room, trial, role) = lobby::serve(
+                listener, token, &setup.manifest, username, setup.digest(), delay, &mut cancel, url,
+            ).await?;
+            *log_role = if role == Role::Guest { "guest" } else { "host" };
+            self.match_id = Some(trial.match_id);
+            details = Some(LogSetup { id: trial.match_id, host_ping_us: trial.host_ping_us,
+                auto: trial.auto, delay: trial.delay });
+            let _ = self.events.send(Event::Connected);
+            self.status(format!("Connected to {}   Match ID {:016x}", room.peer_name, trial.match_id));
+            let outcome = trial.run(&mut room, |s| self.status(s)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), room.close()).await;
+            outcome
+        }.await;
+        if started {
+            let error = result.as_ref().err().map(ToString::to_string);
+            setup.collect(&self.folder, details.as_ref(), error.as_deref(), log_role).await?;
+        }
+        result
+    }
+
     async fn play(
         &mut self,
         game: PathBuf,
         mode: Mode,
         mut cancel: oneshot::Receiver<()>,
+        username: &str,
+        log_role: &mut &'static str,
     ) -> Result<Outcome> {
         let test = matches!(mode, Mode::Local { .. } | Mode::RoomTest { .. });
         use prismarine_th19::bridge::{ROUND_LIMIT, TEST_TICKS};
@@ -608,6 +663,9 @@ impl Session {
             setup.display
         ));
         writeln!(&self.log, "Adapter {}", hex::encode(setup.digest()))?;
+        if let Mode::Menu(delay) = mode {
+            return self.play_menu(&setup, username, delay, cancel, log_role).await;
+        }
         let mut other = None;
         let role = if matches!(mode, Mode::Join(..)) {
             Role::Guest
@@ -676,7 +734,7 @@ impl Session {
                 } else {
                     "Creating private room"
                 });
-                let room = pairing::connect(&setup.manifest, code, |p| self.progress(p), async {
+                let room = pairing::connect_named(&setup.manifest, code, username, |p| self.progress(p), async {
                     let _ = (&mut cancel).await;
                 })
                 .await?;
@@ -684,7 +742,8 @@ impl Session {
             }
         };
         self.status(format!(
-            "Connected to {}   {}   {} ms",
+            "Connected to {}   {}   {}   {} ms",
+            room.peer_name,
             room.peer_manifest.build_label(),
             room.route.label(),
             room.ping.as_millis()
@@ -713,9 +772,9 @@ impl Session {
             let _ = self.events.send(Event::Starting);
             self.status(format!("Starting TH19 with {} frames of delay", trial.delay));
             let same_folder = guest.as_ref().filter(|_| other.is_none());
-            setup.launch(&trial, same_folder, false, &mut started).await?;
+            setup.launch(&trial.marker()?, same_folder, false, &mut started).await?;
             if let (Some(install), Some(guest)) = (&other, &guest) {
-                install.launch(guest, None, true, &mut other_started).await?;
+                install.launch(&guest.marker()?, None, true, &mut other_started).await?;
             }
             self.status("Game loaded. Waiting for character select");
             if let (Some(guest), Some(b)) = (guest, second.as_mut()) {
@@ -768,14 +827,15 @@ async fn execute(
     mode: Mode,
     events: Events,
     cancel: oneshot::Receiver<()>,
+    username: String,
 ) -> Result<Outcome> {
-    let role = if matches!(mode, Mode::Join(_)) {
+    let mut role = if matches!(mode, Mode::Join(_)) {
         "guest"
     } else {
         "host"
     };
     let mut session = Session::start(events)?;
-    let result = session.play(game, mode, cancel).await;
+    let result = session.play(game, mode, cancel, &username, &mut role).await;
     match &result {
         Ok(n) => session.status(format!("Match complete. {n}")),
         Err(e) => session.status(format!("Stopped. {e}")),
@@ -784,11 +844,64 @@ async fn execute(
     result
 }
 
+fn lobby_marker(port: u16, token: u128) -> String {
+    // The first bridge owns the menu only. The negotiated trial supplies
+    // its own authenticated endpoint, player seat and delay before select.
+    let ticks = prismarine_th19::bridge::ROUND_LIMIT;
+    format!("title-lobby\noffline-host-single-auto\nlive={ticks}\nhuman\ndelay=0\nbridge={port},{token:032x}\n")
+}
+
+// A local-only smoke test: acknowledge heartbeats until TH19 has actually
+// submitted title text. Never create a room or accept a matchmaking action.
+async fn menu_test() -> Result<()> {
+    use prismarine_netplay::trial::{read, send};
+    use prismarine_th19::bridge::{LobbyAction, LobbyReply};
+    let setup = Setup::read(&game_folder(), true)?;
+    if setup.steam.is_some() {
+        return Err("Use a standalone installation for --menu-test".into());
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let token = rand::random::<u128>();
+    let marker = lobby_marker(listener.local_addr()?.port(), token);
+    let logs = directory()?.join("logs");
+    fs::create_dir_all(&logs)?;
+    let mut started = false;
+    let result: Result<()> = async {
+        setup.launch(&marker, None, false, &mut started).await?;
+        let (mut stream, addr) = tokio::time::timeout(Duration::from_secs(30), listener.accept()).await??;
+        if !addr.ip().is_loopback() || read::<(u32, u128)>(&mut stream).await? != (3, token) {
+            return Err("Unexpected title client".into());
+        }
+        send(&mut stream, &(3u32, token)).await?;
+        for _ in 0..20 {
+            if read::<LobbyAction>(&mut stream).await? != LobbyAction::Ping {
+                return Err("Unexpected manual menu action".into());
+            }
+            let log = fs::read_to_string(setup.game.join(HOST))?;
+            if log.lines().any(|line| serde_json::from_str::<serde_json::Value>(line)
+                .is_ok_and(|row| row["event"] == "lobby_draw")) {
+                send(&mut stream, &LobbyReply::Exit).await?;
+                return Ok(());
+            }
+            send(&mut stream, &LobbyReply::Idle).await?;
+        }
+        send(&mut stream, &LobbyReply::Exit).await?;
+        Err("Title overlay did not draw".into())
+    }.await;
+    if started {
+        setup.collect(&logs, None, None, "host").await?;
+    }
+    result
+}
+
 pub async fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let Some(arg) = args.next() else {
         return ui::run().map_err(|e| e.to_string().into());
     };
+    if arg == "--menu-test" {
+        return menu_test().await;
+    }
     let mode = if arg == "--local-test" || arg == "--match-test" {
         Mode::Local {
             full: arg == "--match-test",
@@ -803,7 +916,7 @@ pub async fn run() -> Result<()> {
     };
     let (events, _updates) = std::sync::mpsc::channel();
     let (_stop, cancel) = oneshot::channel();
-    execute(game_folder(), mode, events, cancel)
+    execute(game_folder(), mode, events, cancel, "Player".into())
         .await
         .map(|_| ())
 }

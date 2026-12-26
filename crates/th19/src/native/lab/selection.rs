@@ -149,7 +149,7 @@ fn scripted(tick: usize, state: Selection, settings: Settings) -> u8 {
 
 // Some two-player keyboard layouts route arrows outside the P1 block.
 // Offer the stock navigation keys only while this game owns focus.
-fn navigation_keys() -> u8 {
+pub(super) fn navigation_keys() -> u8 {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> usize;
@@ -176,7 +176,7 @@ fn navigation_keys() -> u8 {
     }
 }
 
-fn inject(base: usize, pair: [u8; 2]) -> Result<()> {
+pub(super) fn inject(base: usize, pair: [u8; 2]) -> Result<()> {
     for (side, input) in [pair[0], pair[1], 0].into_iter().enumerate() {
         let addr = base + layout::P1_INPUT + side * layout::INPUT_BLOCK_LEN;
         let mut bytes = [0; layout::INPUT_BLOCK_LEN];

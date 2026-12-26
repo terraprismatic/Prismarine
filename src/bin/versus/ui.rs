@@ -1,6 +1,6 @@
 use super::*;
 use eframe::egui::{self, Color32, Frame, RichText, Ui};
-use prismarine_netplay::compatibility::Fingerprint;
+use prismarine_netplay::{compatibility::Fingerprint, lobby::valid_name};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const BG: Color32 = Color32::from_rgb(15, 18, 28);
@@ -9,11 +9,17 @@ const MINT: Color32 = Color32::from_rgb(104, 237, 204);
 const LILAC: Color32 = Color32::from_rgb(186, 171, 255);
 const SUB: Color32 = Color32::from_rgb(176, 186, 211);
 const ERROR: Color32 = Color32::from_rgb(255, 182, 144);
+const USERNAME_FILE: &str = "username.txt";
+const DEFAULT_USERNAME: &str = "Player";
+
+fn menu_available() -> bool {
+    env::var_os("PRISMARINE_SIGNAL_URL").is_some_and(|url| !url.is_empty())
+}
 
 pub(super) fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([596., 434.])
+            .with_inner_size([632., 596.])
             .with_min_inner_size([588., 420.]),
         ..Default::default()
     };
@@ -48,6 +54,7 @@ struct Launcher {
     can_copy: bool,
     display: std::result::Result<String, String>,
     delay: Option<u8>,
+    username: String,
     paste: String,
     code: Option<String>,
     copied: bool,
@@ -57,6 +64,7 @@ struct Launcher {
     updates: Option<Receiver<Event>>,
     cancel: Option<oneshot::Sender<()>>,
     playing: bool,
+    in_game_menu: bool,
 }
 
 fn panel() -> Frame {
@@ -81,6 +89,11 @@ impl Launcher {
             can_copy: false,
             display: Ok(String::new()),
             delay: None,
+            username: directory()
+                .ok()
+                .and_then(|root| fs::read_to_string(root.join(USERNAME_FILE)).ok())
+                .filter(|name| valid_name(name))
+                .unwrap_or_else(|| DEFAULT_USERNAME.into()),
             paste: String::new(),
             code: None,
             copied: false,
@@ -90,6 +103,7 @@ impl Launcher {
             updates: None,
             cancel: None,
             playing: false,
+            in_game_menu: false,
         };
         app.refresh();
         app
@@ -139,8 +153,29 @@ impl Launcher {
         if self.updates.is_some() {
             return;
         }
+        let in_game_menu = matches!(&mode, Mode::Menu(_));
+        if in_game_menu && !menu_available() {
+            self.error = true;
+            self.status = "Play in TH19 requires a configured PRISMARINE_SIGNAL_URL.".into();
+            return;
+        }
+        if !valid_name(&self.username) {
+            self.error = true;
+            self.status = "Enter a username of 1–24 characters: letters, numbers, spaces, _, . or -. No leading or trailing spaces.".into();
+            return;
+        }
+        let username = self.username.clone();
+        if let Err(e) = directory().and_then(|root| {
+            fs::write(root.join(USERNAME_FILE), &username)?;
+            Ok(())
+        }) {
+            self.error = true;
+            self.status = format!("Could not save your username. {e}");
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let (cancel, stop) = oneshot::channel();
+        self.in_game_menu = in_game_menu;
         self.cancel = Some(cancel);
         self.updates = Some(rx);
         self.status = "Checking the installation".into();
@@ -154,7 +189,8 @@ impl Launcher {
             // worker and let the runtime drive WebRTC in the background.
             let updates = tx.clone();
             let worker = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(execute(game, mode, updates, stop))
+                tokio::runtime::Handle::current()
+                    .block_on(execute(game, mode, updates, stop, username))
             });
             let result = match worker.await {
                 Ok(result) => result.map_err(|e| e.to_string()),
@@ -194,12 +230,20 @@ impl Launcher {
                 }
                 Event::Starting => {
                     self.playing = true;
+                    // The menu starts TH19 before it connects to an opponent.
+                    if !self.in_game_menu {
+                        self.cancel = None;
+                    }
+                }
+                Event::Connected => {
+                    self.in_game_menu = false;
                     self.cancel = None;
                 }
                 Event::Done(result) => {
                     self.updates = None;
                     self.cancel = None;
                     self.playing = false;
+                    self.in_game_menu = false;
                     self.code = None;
                     self.error = !result.as_ref().is_ok_and(|n| n.mismatches == 0);
                     self.status = match result {
@@ -298,6 +342,29 @@ impl Launcher {
             });
         });
         ui.add_space(4.);
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label("Username");
+                ui.add(egui::TextEdit::singleline(&mut self.username).char_limit(24).desired_width(160.));
+                ui.colored_label(SUB, "Shared with your opponent.");
+            });
+            let available = menu_available();
+            if ui
+                .add_enabled(available, egui::Button::new("Play in TH19"))
+                .clicked()
+            {
+                self.start(Mode::Menu(self.delay));
+            }
+            ui.colored_label(
+                SUB,
+                "Host or join named public rooms in TH19. Room listings are public; direct play shares your network address with your opponent.",
+            );
+            if !available {
+                ui.colored_label(SUB, "Requires a configured PRISMARINE_SIGNAL_URL.");
+            }
+        });
+        ui.add_space(4.);
         self.settings(ui);
     }
 
@@ -329,7 +396,9 @@ impl Launcher {
                     ui.spinner();
                     ui.label(RichText::new(&self.status).strong());
                 });
-                if self.playing {
+                if self.in_game_menu && self.playing {
+                    ui.colored_label(MINT, "Use TH19's P1 controls. Shot opens Prismarine. Bomb goes back.");
+                } else if self.playing {
                     ui.colored_label(
                         MINT,
                         "In TH19, use arrows for any character and focus + left/right for any card.",
@@ -469,6 +538,30 @@ mod tests {
         click(&mut app, &ctx, 325., 199.);
         frame(&mut app, &ctx, vec![egui::Event::Paste(code.into())]);
         assert_eq!(app.paste, code);
+    }
+
+    #[test]
+    fn invalid_username_does_not_start_a_session() {
+        let mut app = Launcher::new();
+        app.username = "not/a/name".into();
+        app.start(Mode::Host(None));
+        assert!(app.error && app.status.contains("username"));
+        assert!(app.updates.is_none() && app.cancel.is_none());
+    }
+
+    #[test]
+    fn menu_retains_cancel_after_th19_starts() {
+        let mut app = Launcher::new();
+        let (events, updates) = mpsc::channel();
+        let (cancel, mut stop) = oneshot::channel();
+        app.updates = Some(updates);
+        app.cancel = Some(cancel);
+        app.in_game_menu = true;
+        events.send(Event::Starting).unwrap();
+        app.poll();
+        assert!(app.playing);
+        app.cancel.take().unwrap().send(()).unwrap();
+        assert_eq!(stop.try_recv(), Ok(()));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

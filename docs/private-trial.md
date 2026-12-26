@@ -8,7 +8,9 @@ unsupported in this trial. Check the build ID in BUILD.txt if unsure.
    prismarine-versus.exe. Sign in to Steam if applicable. Choose Game folder
    if needed. In Display, set frame skip to 0 and turn off the startup
    prompt. Different resolutions are allowed.
-2. Host selects Host room and Copy code. Send the code privately.
+2. Choose a username (1–24 letters, digits, spaces, dots, hyphens or
+   underscores). It is saved in `username.txt` beside the launcher and
+   shared with your opponent. Host selects Host room and Copy code. Send the code privately.
    Guest pastes it and selects Join room. The host can leave delay on
    Auto or choose 0 to 9 frames. If the direct connection stalls, leave
    both launchers open for up to two retries with the same code.
@@ -26,6 +28,35 @@ combinations can still stop the match. Picks stay fixed for the match.
 The trial uses Lunatic, two lives, 300 seconds per round and first to
 two wins. The roster unlock and rules apply to this session. For a
 rematch, create a new room.
+
+## In-game public rooms (development builds)
+
+For public rooms both players need the same Prismarine build and a configured
+`PRISMARINE_SIGNAL_URL` pointing to the same Prismarine room server (WSS,
+or WS on loopback for development). The default private-code service has no
+public directory. Neither a username nor a room name is an invitation code.
+
+Choose **Play in TH19**. This netplay mode draws a Prismarine option over
+TH19's title screen and takes over menu input; it does not modify the stock
+menu table. Press P1 shot to enter, arrows to navigate and bomb to go back.
+
+- **Host a public room**: left/right selects a character in the title,
+  up/down changes it, shot publishes the room. Titles use up to 24 ASCII
+  letters, digits, spaces, dots, hyphens or underscores.
+- **Browse compatible rooms**: select a public listing or refresh it.
+- **Quick queue**: joins the first compatible listing or opens a public
+  `Quick Match` room if none is available. If both players host at once,
+  cancel one search and join from the browser. This is not a ranked queue.
+- Press bomb while waiting to cancel. Once connected, the game navigates
+  to character select. The host's delay setting applies.
+
+Room titles and build/rule summaries are public. Keep personal information
+out of titles. Usernames travel over the peer connection, not in the listing.
+Direct play shares network addresses with the opponent. The launcher logs
+connection status, including the opponent's username. One match per launch.
+
+For a standalone smoke test, `prismarine-versus.exe --menu-test` checks
+submission of the title overlay and exits without connecting to a room server.
 
 ## Experimental arena builds
 

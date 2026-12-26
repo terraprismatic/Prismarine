@@ -179,7 +179,7 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn network(self) -> Option<network::Settings> {
         match self {
-            Self::Network(settings) => Some(settings),
+            Self::Network(settings) => Some(*network::LOBBY_SETTINGS.get().unwrap_or(&settings)),
             _ => None,
         }
     }

@@ -137,9 +137,46 @@ impl Status {
     }
 }
 
+fn overlay_line(text: &str, row: usize, width: u32, height: u32) -> Line {
+    let mut message = [0; 256];
+    // TH19's font uses native byte strings. Keep remote titles printable,
+    // NUL-terminated, and free of format directives at the native boundary.
+    for (out, ch) in message[..56].iter_mut().zip(text.chars()) {
+        *out = match ch {
+            ' '..='~' if ch != '%' => ch as u8,
+            _ => b'?',
+        };
+    }
+    Line {
+        message,
+        position: [
+            (width / 24) as f32,
+            height as f32 * (0.10 + row as f32 * 0.045),
+            0.,
+        ],
+        argb: if text.starts_with("> ") {
+            0xff88ffbb
+        } else {
+            0xfff0f6ff
+        },
+        scale: [1.; 2],
+        reserved: [0; 3],
+        font: 1,
+        shadow: 1,
+        layer: 0,
+        hidden: 0,
+        align: [1; 2],
+    }
+}
+
 thread_local! {
+    static OVERLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static WARNING: RefCell<Option<String>> = const {RefCell::new(None)};
     static STATUS: Cell<Option<Status>> = const { Cell::new(None) };
+}
+
+pub(super) fn overlay(lines: Vec<String>) {
+    OVERLAY.set(lines);
 }
 
 pub(super) fn select(seat: usize, state: crate::bridge::Selection, enabled: bool) {
@@ -187,7 +224,8 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
     // Forward the renderer, layer and original return value unchanged.
     let result =
         unsafe { std::mem::transmute::<usize, TextPass>(base + TEXT_PASS.target)(renderer, layer) };
-    if let Some(status) = STATUS.get() {
+    let status = STATUS.get();
+    if status.is_some() || OVERLAY.with_borrow(|lines| !lines.is_empty()) {
         // Inner render size excludes the letterbox bars. TH19 handles the
         // viewport offset when drawing its own text.
         let mut size = [0; 8];
@@ -199,14 +237,25 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
         if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
             return result;
         }
-        let mut line = status.line(width, height);
-        // SAFETY: The stock renderer consumes one NUL-terminated 0x13c
-        // record synchronously, with the same this pointer as the pass.
-        unsafe {
-            std::mem::transmute::<usize, TextLine>(base + TEXT_LINE.target)(renderer, &mut line);
-        }
-        if status.ticks == 1 {
-            report(json!({"event":"trial_display","width":width,"height":height}));
+        // SAFETY: Startup verified TEXT_LINE. The stock renderer consumes
+        // the NUL-terminated record synchronously with the pass's this pointer.
+        let draw_line = |line: &mut Line| unsafe {
+            std::mem::transmute::<usize, TextLine>(base + TEXT_LINE.target)(renderer, line);
+        };
+        OVERLAY.with_borrow(|lines| {
+            for (row, text) in lines.iter().take(16).enumerate() {
+                draw_line(&mut overlay_line(text, row, width, height));
+            }
+            if !lines.is_empty() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| report(json!({"event":"lobby_draw","width":width,"height":height})));
+            }
+        });
+        if let Some(status) = status {
+            draw_line(&mut status.line(width, height));
+            if status.ticks == 1 {
+                report(json!({"event":"trial_display","width":width,"height":height}));
+            }
         }
     }
     result
@@ -215,6 +264,14 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_text_is_bounded_and_safe_for_native_text() {
+        let line = overlay_line(&format!("> %n\0雪{}", "a".repeat(300)), 0, 640, 480);
+        assert!(line.message.starts_with(b"> ?n??"));
+        assert!(line.message[6..56].iter().all(|&byte| byte == b'a'));
+        assert!(line.message[56..].iter().all(|&byte| byte == 0));
+    }
 
     #[test]
     fn start_cue_and_peak_follow_live_ticks_only() {

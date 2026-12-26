@@ -25,6 +25,8 @@ pub(crate) struct Settings {
 }
 
 pub(crate) static P1_RECORDING: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+// Only title-menu launches negotiate the seat after native startup.
+pub(crate) static LOBBY_SETTINGS: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
 impl Settings {
     // The stage has populated its wave table by frame 90. Waiting until
     // the legacy lab boundary leaves both players stuck through the opening.

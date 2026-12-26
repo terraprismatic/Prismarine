@@ -366,6 +366,9 @@ fn observe_update(base: usize, app: usize, step: impl FnOnce() -> i32) -> i32 {
     }
     #[cfg(feature = "offline-lab")]
     if let Some(&mode) = lab::MODE.get() {
+        if lab::waiting_for_lobby() {
+            return step();
+        }
         if let Some(registry) = TRACKED.get() {
             crate::stage::replay::observe(&LocalMemory, base, registry, mode);
         }

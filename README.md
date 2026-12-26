@@ -1,5 +1,11 @@
 # Prismarine for Touhou 19
 
+Previously Prism. New builds use `prismarine-*` executables and `PRISMARINE_*`
+configuration variables. Extract each build into a fresh folder and use the
+same build on both PCs. Existing recordings remain readable. See the
+[in-game public room prototype](docs/private-trial.md#in-game-public-rooms-development-builds)
+for server requirements and controls.
+
 Prismarine is a Windows development preview. The standard launcher connects two players, negotiates Versus rules and runs an input and movement test over WebRTC.
 
 **[Private v1.10c trial](docs/private-trial.md)** — The separate `prismarine-versus.exe` test build connects two native v1.10c games over WebRTC for a first-to-two match. Stock Steam and standalone v1.10c can play each other. Prismarine navigates to character select. Both players choose in TH19 using their P1 controls. Tap the arrows to choose any of the 19 characters, hold focus and tap left or right to choose any starting card, and press shot to confirm. Prismarine checks the installations, adapter builds, character and equipped card classes, agrees on the delay and each round's seed, and compares confirmed gameplay hashes. All 39 starting slots are selectable. Character and card combinations remain experimental. See [replay diagnosis](docs/rollback.md) and [ECL research](docs/ecl.md).

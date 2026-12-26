@@ -20,6 +20,7 @@ const STANDALONE: [u8; 28] = [
 pub(super) static MODE: OnceLock<crate::stage::replay::Mode> = OnceLock::new();
 #[cfg(feature = "trial-replay")]
 pub(super) mod damage_trace;
+mod lobby;
 mod playback;
 #[cfg(feature = "enemy-arena")]
 pub(super) mod round_trace;
@@ -55,6 +56,47 @@ unsafe extern "thiscall" fn replay_frame_loop(window: usize) -> i32 {
 }
 pub(super) static CPU: AtomicBool = AtomicBool::new(false);
 static AUTO_MENU: AtomicBool = AtomicBool::new(false);
+static IN_LOBBY: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn waiting_for_lobby() -> bool {
+    IN_LOBBY.load(Ordering::Acquire)
+}
+
+fn lobby_exchange(action: crate::bridge::LobbyAction) -> Result<crate::bridge::LobbyReply, &'static str> {
+    use crate::bridge::LobbyReply;
+    use crate::netlab::pair::Wire;
+    use crate::stage::replay::{end, network::LOBBY_SETTINGS};
+    thread_local! {
+        static LOBBY: RefCell<Option<Wire>> = const { RefCell::new(None) };
+    }
+    let mut settings = MODE.get().and_then(|m| m.network()).ok_or("missing menu mode")?;
+    LOBBY.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            let (port, token) = settings.bridge.ok_or("missing menu endpoint")?;
+            *slot = Some(Wire::connect(None, port, token)?);
+        }
+        let wire = slot.as_mut().ok_or("missing menu connection")?;
+        wire.send(&action)?;
+        let reply = wire.receive::<LobbyReply>()?;
+        match reply {
+            LobbyReply::Ready { seat, delay, port, token } => {
+                if seat > 1 || delay > prismarine_rollback::MAX_DELAY || port == 0 {
+                    return Err("invalid menu handoff");
+                }
+                settings.seat = usize::from(seat);
+                settings.delay = Some(delay);
+                settings.bridge = Some((port, token));
+                LOBBY_SETTINGS.set(settings).map_err(|_| "duplicate menu handoff")?;
+                *slot = None;
+                IN_LOBBY.store(false, Ordering::Release);
+                report(json!({"event":"lobby_ready","seat":seat,"delay":delay}));
+            }
+            LobbyReply::Exit => end(Ok(())),
+            _ => (),
+        }
+        Ok(reply)
+    })
+}
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 
 // 0x1567f8 copies the player's saved versus settings over the active
@@ -440,9 +482,18 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     } else {
         mode.trim()
     };
-    let Some(config) = crate::stage::replay::network::parse_marker(marker_text) else {
+    let lobby = marker_text.strip_prefix("title-lobby\n");
+    let Some(config) = crate::stage::replay::network::parse_marker(lobby.unwrap_or(marker_text)) else {
         return false;
     };
+    if lobby.is_some() {
+        if config.mode != "offline-host-single-auto" || !config.human || config.bridge.is_none()
+            || config.script != crate::netlab::Script::Live(crate::bridge::ROUND_LIMIT)
+        {
+            return false;
+        }
+        IN_LOBBY.store(true, Ordering::Release);
+    }
     if let Some(tape) = config.tape
         && crate::netlab::TAPE.set(tape).is_err()
     {
@@ -971,6 +1022,12 @@ unsafe extern "C" fn poll_devices() -> i32 {
     // SAFETY: Verified no-argument cdecl call in the version-checked image.
     let result =
         unsafe { std::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(base + 0xb8760)() };
+    if waiting_for_lobby() {
+        if let Err(reason) = lobby::poll(base).and_then(|_| selection::inject(base, [0; 2])) {
+            crate::stage::replay::end(Err(reason));
+        }
+        return result;
+    }
     if AUTO_MENU.load(Ordering::Relaxed) {
         if crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT) != Some(0) {
             AUTO_MENU.store(false, Ordering::Relaxed);

@@ -6,6 +6,29 @@ use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 11;
 
+// Separate loopback connection, closed before the gameplay bridge opens.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LobbyAction {
+    Ping,
+    Poll,
+    Browse,
+    Host(String),
+    Join(usize),
+    Queue,
+    Cancel,
+    Quit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LobbyReply {
+    Idle,
+    Rooms(Vec<String>),
+    Waiting,
+    Failed,
+    Ready { seat: u8, delay: u8, port: u16, token: u128 },
+    Exit,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pick {
