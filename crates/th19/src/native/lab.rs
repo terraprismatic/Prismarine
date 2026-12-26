@@ -367,6 +367,8 @@ thread_local! {
 }
 
 unsafe extern "C" fn allocate_background(len: usize) -> *mut c_void {
+    #[cfg(feature = "trial-replay")]
+    let _alloc = profile::time(profile::Part::Alloc);
     let native = CALLS.get().expect("initialized native module");
     if network_lab()
         && len <= 256
@@ -415,6 +417,8 @@ unsafe extern "C" fn allocate_background(len: usize) -> *mut c_void {
     ptr
 }
 unsafe extern "C" fn free_background(ptr: *mut c_void) {
+    #[cfg(feature = "trial-replay")]
+    let _free = profile::time(profile::Part::Free);
     if !ptr.is_null() && SPLIT_MASK.get() == ptr.addr() {
         SPLIT_MASK.set(0);
         // SAFETY: This exact allocation never entered the registry.

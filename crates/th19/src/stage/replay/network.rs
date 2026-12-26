@@ -117,6 +117,23 @@ fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
 }
 
 #[cfg(feature = "trial-replay")]
+pub(super) fn start_profile(settings: Settings, round: u8) {
+    if std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1")
+        && archived_round(settings, round).is_some()
+    {
+        if settings.audit
+            || crate::native::tracing_damage()
+            || std::env::var("PRISMARINE_REPLAY_UNCAPPED").as_deref() == Ok("1")
+        {
+            end(Err(
+                "profiling requires paced single-pass playback without damage probes",
+            ));
+        }
+        profile::begin(round);
+    }
+}
+
+#[cfg(feature = "trial-replay")]
 fn recorded_seed(base: usize, settings: Settings, round: u8) {
     if let Some(tape) = archived_round(settings, round) {
         for (rva, value) in layout::RNG_WORDS.into_iter().zip(tape.seed) {
@@ -1048,6 +1065,8 @@ impl Run {
                 "verified":verified,"final_counts":final_counts,"worlds":tail,"states":session.worlds.through,"stats":stats,"matched":matched,"ticks":session.ticks,
                 "draws":draws.wrapping_sub(session.draws),"interval_us":interval_us,"elapsed_us":capture_start.duration_since(session.began).as_micros() as u64}),
             );
+            #[cfg(feature = "trial-replay")]
+            profile::finish();
             end(Ok(()));
         }
         // End a human trace after recording the final life loss, before
@@ -1092,6 +1111,8 @@ impl Run {
             Driver::Local(pair) => pair.advance(seat)?,
             Driver::Live(pair) => pair.advance(submitted)?,
             Driver::Connected(link) => {
+                #[cfg(feature = "trial-replay")]
+                let _bridge = profile::time(Part::Bridge);
                 link.advance(submitted.ok_or("missing local input")?, session.delay, seat)?
             }
             Driver::Reference
@@ -1179,6 +1200,8 @@ impl Run {
         // Adopt the first correction before reconstructing its rejected slots.
         // Each pass runs the normal preflight and independent byte audit.
         for _pass in 0..passes {
+            #[cfg(feature = "trial-replay")]
+            let _correction = profile::time(Part::Correction);
             #[cfg(feature = "trial-replay")]
             if rewinds > 0 {
                 let event = if rewinds == 1 {
@@ -1278,6 +1301,9 @@ impl Run {
                     }
                     let number = self.score.round();
                     self.score.award(winner)?;
+                    // The verifier expects victory inputs immediately after the result.
+                    #[cfg(feature = "trial-replay")]
+                    profile::finish();
                     let event = if w.timeout.is_some() {
                         "confirmed_timeout"
                     } else {

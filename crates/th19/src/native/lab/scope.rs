@@ -142,6 +142,8 @@ extern "C" fn check(count: u32, x: u32, y: u32, u: u32, v: u32, shape: &Shape) -
                 as u8,
         )
     });
+    #[cfg(feature = "trial-replay")]
+    profile::scope_query(cached.is_some());
     #[cfg(feature = "scope-audit")]
     if audit::ACTIVE.load(Ordering::Relaxed) {
         audit::observe(key, cached, &line);

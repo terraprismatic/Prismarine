@@ -16,6 +16,10 @@ mod late;
 mod loop_test;
 pub(crate) mod network;
 pub(super) mod pages;
+#[cfg(feature = "trial-replay")]
+pub(crate) mod profile;
+#[cfg(feature = "trial-replay")]
+use profile::Part;
 pub(crate) mod retire;
 mod sequence;
 pub(crate) mod shake;
@@ -734,6 +738,12 @@ impl Run {
         round: Round,
         mode: Mode,
     ) -> Result<()> {
+        #[cfg(feature = "trial-replay")]
+        if self.network.is_none()
+            && let Some(settings) = mode.network()
+        {
+            network::start_profile(settings, self.score.round());
+        }
         let capture_start = Instant::now();
         let mut live = registry.lock().map_err(|_| "registry unavailable")?;
         let recording = mode.network().is_some_and(|s| s.records_duel());
@@ -755,6 +765,8 @@ impl Run {
         }
         self.tasks = tasks;
         let prior = self.history.frames.back();
+        #[cfg(feature = "trial-replay")]
+        let capture_timer = profile::time(Part::Capture);
         let mut stage = read_stage(
             memory,
             base,
@@ -764,6 +776,8 @@ impl Run {
             &live,
             &mut self.history.scratch,
         )?;
+        #[cfg(feature = "trial-replay")]
+        drop(capture_timer);
         if prior.is_none() && mode.network().is_some() {
             if !recording {
                 animations::reserve_session(
@@ -1419,6 +1433,8 @@ impl Run {
                 }
                 continue;
             }
+            #[cfg(feature = "trial-replay")]
+            let task_timer = profile::time(Part::Task(index));
             // SAFETY: The schedule requires the exact original cdecl
             // callbacks in order, with the same live argument objects.
             let result = unsafe {
@@ -1426,6 +1442,8 @@ impl Run {
                     std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> i32>(task.callback);
                 callback(task.owner)
             };
+            #[cfg(feature = "trial-replay")]
+            drop(task_timer);
             let current = rng();
             if current != previous {
                 rng_trace.push((task.priority, index, current));
@@ -1794,6 +1812,8 @@ fn verify_pages(
     buffer: &mut Vec<u8>,
     pools: PoolCheck<'_>,
 ) -> bool {
+    #[cfg(feature = "trial-replay")]
+    let _verify = profile::time(Part::Verify);
     const CHUNK: usize = 32 * PAGE;
     let sprites_clean = match pools {
         PoolCheck::Preflight(live, manager) => live

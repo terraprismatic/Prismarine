@@ -474,6 +474,8 @@ impl World {
     }
 
     pub(super) fn check(&self) -> crate::bridge::WorldCheck {
+        #[cfg(feature = "trial-replay")]
+        let _hash = profile::time(Part::World);
         fn tag(value: &impl serde::Serialize) -> u32 {
             u32::from_le_bytes(network::checksum(value)[..4].try_into().unwrap())
         }
@@ -613,6 +615,8 @@ impl Confirmations {
         through: usize,
         out: &mut Vec<World>,
     ) -> Result<()> {
+        #[cfg(feature = "trial-replay")]
+        let _collect = profile::time(Part::World);
         if through < self.through {
             return Err("native confirmation reversed");
         }

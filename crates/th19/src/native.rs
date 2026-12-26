@@ -10,6 +10,8 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 
 use crate::layout;
+#[cfg(feature = "trial-replay")]
+use crate::stage::replay::profile;
 use crate::versus::{self, Rules};
 
 static MATCH_RULES: OnceLock<Rules> = OnceLock::new();
@@ -372,6 +374,8 @@ fn observe_update(base: usize, app: usize, step: impl FnOnce() -> i32) -> i32 {
         if let Some(registry) = TRACKED.get() {
             crate::stage::replay::observe(&LocalMemory, base, registry, mode);
         }
+        #[cfg(feature = "trial-replay")]
+        let _forward = profile::time(profile::Part::Forward);
         return step();
     }
     if SAMPLES.load(Ordering::Relaxed) >= MAX_FRAME_REPORTS {
@@ -505,6 +509,8 @@ pub unsafe extern "C" fn prismarine_run_draw() -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
+    #[cfg(feature = "trial-replay")]
+    let _alloc = profile::time(profile::Part::Alloc);
     let Some(native) = CALLS.get() else {
         return std::ptr::null_mut();
     };
@@ -616,6 +622,8 @@ pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prismarine_free(address: *mut c_void) {
+    #[cfg(feature = "trial-replay")]
+    let _free = profile::time(profile::Part::Free);
     let Some(native) = CALLS.get() else { return };
     if !address.is_null() {
         if let Some(registry) = TRACKED.get() {

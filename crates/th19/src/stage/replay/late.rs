@@ -192,6 +192,8 @@ impl Run {
         let recording = branch.frames.is_empty();
         let present = self.history.checkpoint(0)?;
         let started = Instant::now();
+        #[cfg(feature = "trial-replay")]
+        let restore_timer = profile::time(Part::Restore);
         // SAFETY: Preflight verified the full window, including all retained
         // storage. No game task can run concurrently with this dispatch.
         unsafe {
@@ -203,6 +205,8 @@ impl Run {
                 restore_current(memory, first, buffer)?;
             }
         }
+        #[cfg(feature = "trial-replay")]
+        drop(restore_timer);
         let restore_us = started.elapsed().as_micros() as u64;
         if recording {
             if branch.retain {
@@ -261,7 +265,11 @@ impl Run {
                 &branch.births[index]
             };
             let tick = Instant::now();
+            #[cfg(feature = "trial-replay")]
+            let resim_timer = profile::time(Part::Resim);
             let trace = self.tick(base, registry, &poll, births, branch.generation)?;
+            #[cfg(feature = "trial-replay")]
+            drop(resim_timer);
             if trace.held {
                 poll = poll.device_only();
             }
@@ -280,6 +288,8 @@ impl Run {
                 branch.combat.push(combat);
                 let capture = Instant::now();
                 let after = if branch.retain {
+                    #[cfg(feature = "trial-replay")]
+                    let _recapture = profile::time(Part::Recapture);
                     // A later packet can invalidate any tick after the last
                     // confirmation, including a tick in this very replay.
                     read_stage(
