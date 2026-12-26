@@ -46,6 +46,51 @@ are unsupported: require `replay_uncapped` on both seats in recorded rounds.
 The 75 ms simulated packet delay and prediction limits remain active. Faster
 polls can change correction depth. Use paced runs for performance comparisons.
 
+## Profile a paced recording
+
+Use the same two original ZIPs, same standalone installation, same arena setting
+and the same loading mode for both runs. For the three-round Hisami/Biten case
+(`5fa9ddd0-arena`, `6e92af4339e294f8`, cards 9/9 internally):
+
+```powershell
+$env:PRISMARINE_ENEMY_ARENA = '1'
+$pair = @('games/arena1/6e92af4339e294f8-logs-host.zip', 'games/arena1/6e92af4339e294f8-logs-guest.zip')
+python -B scripts/replay-trial.py @pair --game target/phase1-clean-13922 --loading-test playable --profile --no-added-latency
+python -B scripts/replay-trial.py @pair --game target/phase1-clean-13922 --loading-test playable --profile
+```
+
+The first run removes the local harness's extra 75 ms each way, not WebRTC,
+GGRS, prediction or checkpointing. Both runs use the recorded delayed inputs.
+Check the actual correction counts, not just the requested latency. Compare
+only verified runs with matching finalized worlds and outcomes. Run
+`python -B scripts/profile-trial.py COMBINED.zip` to reread a profile. The
+session log records the artificial latency. Do not use `--uncapped`.
+
+Only `trial-replay` records `replay_profile` windows (120 polls plus a final
+partial window per recorded round). The final result poll has a checkpoint
+but no forward tick. Timings are elapsed time, not CPU samples. The report
+weights each total by its own event count rather than averaging windows.
+
+- `capture` measures the live `read_stage`; `world` covers confirmed-world
+  collection and checks. `bridge` includes time waiting for the launcher.
+- `forward` measures TH19's normal update after the rollback observer. It
+  excludes rendering and frame pacing. It is not an unmodified-game baseline.
+- `correction` includes preflight, restore, page verification, corrected ticks,
+  recaptures and adoption. `verify` is the page comparisons only. `resim`
+  includes input handling, callbacks and tick bookkeeping but not `recapture`.
+- Callback timing is **resimulation only**. Occurrences 0/1 are dispatch
+  order within a priority, not inferred player identities. Priority 21 is
+  emulated; a cut-in can stop dispatch at priority 19. Missing calls are not
+  zero-cost samples. Allocation/free hook timings are inclusive, including
+  reuse or deferral, not time in the CRT alone. Scope counts measure polygon
+  queries and reuse of complete edge lists, not collision answers or time.
+
+Do not sum nested timers. Use the following poll's `interval_us` for pacing.
+For example, in the original Hisami/Biten guest round 3, 900/900 intervals
+above 25 ms after rewinds had a preceding `total_us` above 16.67 ms, versus
+386/1196 without rewinds. The remaining interval includes the game update,
+drawing, logging and pacing; it cannot be attributed to scope collisions.
+
 ## Probe the return to character select
 
 For a completed paired fixture, add `--post-match neutral`, `--post-match confirm`

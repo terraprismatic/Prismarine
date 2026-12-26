@@ -688,7 +688,7 @@ impl Session {
         };
         let (mut room, mut second) = match mode {
             Mode::Local { .. } => {
-                self.status("Local WebRTC test with 75 ms extra delay each way");
+                self.status("Local two-game WebRTC test");
                 let (a, b) = local_rooms(&setup.manifest).await?;
                 (a, Some(b))
             }

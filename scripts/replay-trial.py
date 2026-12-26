@@ -71,12 +71,22 @@ def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
     print(f"Modified round 1 P2 movement: {direction} on indices [{start}, {stop}), {focus}")
 
 
-def replay_env(*, isolated=False, uncapped=False):
+def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latency=False):
+    if no_added_latency and not profile:
+        raise ValueError("--no-added-latency requires --profile")
+    if profile and uncapped:
+        raise ValueError("--profile cannot be combined with --uncapped")
     env = {k: v for k, v in os.environ.items()
            if not (isolated and k.upper().startswith("PRISMARINE_"))
-           and k.upper() not in ("PRISMARINE_LOADING_TEST", "PRISMARINE_REPLAY_UNCAPPED", "PRISMARINE_POST_MATCH")}
+           and k.upper() not in ("PRISMARINE_LOADING_TEST", "PRISMARINE_REPLAY_UNCAPPED",
+                                 "PRISMARINE_POST_MATCH", "PRISMARINE_REPLAY_PROFILE",
+                                 "PRISMARINE_REPLAY_NO_LATENCY")}
     if uncapped:
         env["PRISMARINE_REPLAY_UNCAPPED"] = "1"
+    if profile:
+        env["PRISMARINE_REPLAY_PROFILE"] = "1"
+    if no_added_latency:
+        env["PRISMARINE_REPLAY_NO_LATENCY"] = "1"
     return env
 
 
@@ -132,11 +142,13 @@ def post_match_report(archive):
                       'selection', row['selection'])
 
 
-def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None):
+def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None,
+        profile=False, no_added_latency=False):
+    env = replay_env(uncapped=uncapped, profile=profile, no_added_latency=no_added_latency)
     target = build(game, env=replay_env())
     out = Path(tempfile.mkdtemp(dir=target, prefix="trial-replay-"))
     print(f"Local replay directory {out}", flush=True)
-    env = replay_env(uncapped=uncapped)
+
     if uncapped:
         print("Uncapped: correctness-only; ignore pacing and timing data", flush=True)
     if loading_test:
@@ -157,6 +169,9 @@ def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None
         print('Verified uncapped replay:', [r['matching_prefix'] for r in info['rounds']])
     else:
         verify["verify"](archive, archive, None, True)
+        if profile:
+            profiler = runpy.run_path(str(Path(__file__).with_name('profile-trial.py')))
+            profiler['report'](archive, expected_rounds=len(tape))
 
 
 if __name__ == "__main__":
@@ -164,6 +179,9 @@ if __name__ == "__main__":
     parser.add_argument("host", type=Path)
     parser.add_argument("guest", type=Path)
     parser.add_argument("--game", type=Path, help="build and launch against this standalone folder")
+    parser.add_argument("--profile", action="store_true", help="report capped replay timings")
+    parser.add_argument("--no-added-latency", action="store_true",
+                        help="profile local WebRTC without the extra 75 ms each way")
     parser.add_argument("--uncapped", action="store_true", help="uncapped replay (correctness-only)")
     parser.add_argument('--post-match', choices=('neutral', 'confirm', 'dialogue'),
                         help='observe results with neutral input, one P1 tap or winner dialogue taps and a P1 cursor test')
@@ -179,6 +197,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.post_match and not args.game:
         parser.error('--post-match requires --game')
+    if args.no_added_latency and not args.profile:
+        parser.error("--no-added-latency requires --profile")
+    if args.profile and args.uncapped:
+        parser.error("--profile cannot be combined with --uncapped")
+    if args.profile and not args.game:
+        parser.error("--profile requires --game")
     if args.uncapped and not args.game:
         parser.error("--uncapped requires --game")
     if args.loading_test and not args.game:
@@ -202,6 +226,6 @@ if __name__ == "__main__":
             if args.loading_test and len(tape) < 2:
                 parser.error("--loading-test needs a recording with a rematch")
             run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped,
-                            post_match=args.post_match)
+                post_match=args.post_match, profile=args.profile, no_added_latency=args.no_added_latency)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

@@ -1,0 +1,153 @@
+"""Report capped replay profiling windows from a combined host/guest ZIP."""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import runpy
+import zipfile
+
+open_log = runpy.run_path(str(Path(__file__).with_name('verify-versus.py')))['open_log']
+
+RATES = {
+    'polls': ('capture', 'bridge', 'world', 'correction'),
+    'forward_ticks': ('forward',),
+    'corrections': ('restore', 'verify'),
+    'corrected_ticks': ('resim', 'recapture'),
+}
+ALLOC = ('forward_alloc', 'forward_free', 'resim_alloc', 'resim_free')
+
+
+def nonnegative(value):
+    if type(value) is not int or value < 0:
+        raise ValueError('expected a nonnegative integer')
+    return value
+
+
+def read_seat(archive, seat):
+    rounds = defaultdict(list)
+    # Cross-check against the independent gameplay events, including a
+    # terminal capture that has no following forward dispatch.
+    expected = {}
+    active = None
+    with open_log(archive, seat) as log:
+        for line, text in enumerate(log, 1):
+            try:
+                row = json.loads(text)
+                event = row['event']
+                if event == 'replay_uncapped':
+                    raise ValueError('uncapped data cannot be profiled')
+                if event == 'network_start':
+                    active = nonnegative(row.get('round', 1))
+                    expected[active] = Counter()
+                if active is not None:
+                    if event == 'network_corrected':
+                        expected[active]['corrections'] += 1
+                        expected[active]['corrected_ticks'] += len(row['applied'])
+                    elif event == 'network_tick':
+                        expected[active]['polls'] += 1
+                        expected[active]['forward_ticks'] += 1
+                    elif event in ('confirmed_knockout', 'confirmed_timeout', 'network_complete'):
+                        expected[active]['polls'] += 1
+                        active = None
+                if event == 'replay_profile':
+                    number = nonnegative(row['round'])
+                    if not number:
+                        raise ValueError('round must be positive')
+                    rounds[number].append(row)
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f'{seat} log line {line}: {error}') from error
+    if active is not None and active in rounds:
+        raise ValueError(f'{seat} round {active}: incomplete profiled round')
+    return rounds, expected
+
+
+def summarize(windows):
+    work, times, counts = Counter(), Counter(), Counter()
+    tasks = defaultdict(lambda: [0, 0, 0])
+    for row in windows:
+        for denominator, names in RATES.items():
+            work[denominator] += nonnegative(row[denominator])
+            for name in names:
+                times[name] += nonnegative(row['times_ns'][name])
+        for name in ALLOC:
+            counts[name] += nonnegative(row['counts'][name])
+            times[name] += nonnegative(row['times_ns'][name])
+        for lane in ('forward', 'resim'):
+            for field in ('queries', 'cached'):
+                name = f'{lane}_{field}'
+                counts[name] += nonnegative(row['counts'][name])
+        for task in row['tasks']:
+            priority, occurrence, calls, total, maximum = task
+            if type(priority) is not int:
+                raise ValueError('expected an integer task priority')
+            stats = tasks[priority, nonnegative(occurrence)]
+            stats[0] += nonnegative(calls)
+            stats[1] += nonnegative(total)
+            stats[2] = max(stats[2], nonnegative(maximum))
+    return work, times, counts, tasks
+
+
+def report(archive, expected_rounds=None):
+    seats = ('host', 'guest')
+    try:
+        logs = [read_seat(Path(archive), seat) for seat in seats]
+    except (zipfile.BadZipFile, EOFError) as error:
+        raise ValueError(f'Invalid profile archive {archive}: {error}') from error
+    if expected_rounds is None:
+        expected_rounds = max((n for windows, started in logs for n in windows.keys() | started.keys()), default=0)
+    if expected_rounds <= 0:
+        raise ValueError('No replay profile data (empty recording)')
+
+    summaries = []
+    for seat, (rounds, expected) in zip(seats, logs):
+        for number in range(1, expected_rounds + 1):
+            label = f'{seat} round {number}'
+            if not rounds.get(number):
+                raise ValueError(f'{label}: missing replay profile data')
+            try:
+                work, times, counts, tasks = summarize(rounds[number])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f'{label}: invalid replay profile window: {error}') from error
+            if not work['polls']:
+                raise ValueError(f'{label}: empty replay profile data (zero polls)')
+            if work != expected.get(number):
+                raise ValueError(f'{label}: profile totals differ from gameplay events: '
+                                 f'{dict(work)} vs {dict(expected.get(number, {}))}')
+            summaries.append((label, work, times, counts, tasks))
+
+    units = dict(polls='poll', forward_ticks='forward tick', corrections='correction',
+                 corrected_ticks='corrected tick')
+    for label, work, times, counts, tasks in summaries:
+        print(f'{label}: ' + ', '.join(f'{work[key]} {key}' for key in RATES))
+        for key, names in RATES.items():
+            rates = '  '.join(f'{name}={times[name] / work[key] / 1e6:.3f}' if work[key]
+                              else f'{name}=n/a' for name in names)
+            print(f'  ms/{units[key]}: {rates}')
+        print('  inclusive: ' + '; '.join(f'{name}={counts[name]} calls, {times[name] / 1e6:.3f} ms'
+                                           for name in ALLOC))
+        for lane in ('forward', 'resim'):
+            queries = counts[f'{lane}_queries']
+            cached = counts[f'{lane}_cached']
+            if queries:
+                print(f'  {lane} scope: {queries} polygon queries, {cached / queries:.1%} cached geometry')
+        priorities = defaultdict(list)
+        for (priority, occurrence), stats in sorted(tasks.items()):
+            priorities[priority].append((occurrence, *stats))
+        print('  resim tasks (top 5 priorities):' if tasks else '  resim tasks: none')
+        for priority in sorted(priorities, key=lambda p: (-sum(t[2] for t in priorities[p]), p))[:5]:
+            for occurrence, calls, total, maximum in priorities[priority]:
+                print(f'    priority {priority} occurrence {occurrence}: {calls} calls, '
+                      f'{total / 1e6:.3f} ms total, {maximum / 1e6:.3f} ms max, '
+                      f'{total / max(1, times["resim"]):.1%} of resim')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('archive', type=Path, help='combined host/guest ZIP')
+    args = parser.parse_args()
+    if args.archive.suffix != '.zip':
+        parser.error('expected a combined host/guest ZIP')
+    try:
+        report(args.archive)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{error}\n')

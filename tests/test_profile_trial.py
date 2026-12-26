@@ -1,0 +1,126 @@
+from contextlib import redirect_stdout
+import gzip
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+profile = runpy.run_path(str(SCRIPTS / 'profile-trial.py'))
+trial = runpy.run_path(str(SCRIPTS / 'replay-trial.py'))
+
+
+def window(polls=10, forward=5, corrected=4, corrections=2, *, ms=10, tasks=()):
+    alloc = profile['ALLOC']
+    names = [name for group in profile['RATES'].values() for name in group]
+    return dict(event='replay_profile', round=1, polls=polls, forward_ticks=forward,
+                corrected_ticks=corrected, corrections=corrections,
+                times_ns=dict.fromkeys([*names, *alloc], ms * 1_000_000),
+                counts=dict(dict.fromkeys(alloc, polls), forward_queries=100, forward_cached=80,
+                            resim_queries=0, resim_cached=0), tasks=tasks)
+
+
+class ProfileTrial(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.archive = Path(temp.name) / 'paired.zip'
+
+    def paired(self, host, guest):
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            for seat, rows in [('host', host), ('guest', guest)]:
+                if rows is not None:
+                    contents = '\n'.join(map(json.dumps, rows)).encode()
+                    archive.writestr(f'local-match-{seat}.jsonl.gz', gzip.compress(contents))
+
+    def test_missing_or_duplicate_window(self):
+        rows = [dict(event='network_start', round=1), dict(event='network_tick'),
+                dict(event='network_corrected', applied=[[0, 1]]),
+                window(1, 1, 1, 1), dict(event='confirmed_knockout')]
+        for partial in (rows, rows + [window(1, 1, 1, 1)]):
+            self.paired(partial, partial)
+            with self.assertRaisesRegex(ValueError, 'profile totals differ'):
+                profile['report'](self.archive)
+
+    def test_weighted_windows_and_task_occurrences(self):
+        tasks = [[p, 0, 1, p * 1_000_000, p * 1_000_000] for p in range(1, 6)]
+        tasks += [[7, 0, 2, 600000, 400000], [7, 1, 2, 3000000, 2000000]]
+        common = [dict(event='network_start', round=1)] + [dict(event='network_tick')] * 11
+        end = [dict(event='confirmed_knockout')]
+        self.paired(common + [dict(event='network_corrected', applied=[[1, 2]] * n) for n in (2, 2, 1)]
+                    + [window(10, 10, tasks=tasks),
+                       window(2, 1, 1, 1, ms=2, tasks=[[7, 0, 1, 500000, 500000]])] + end,
+                    common + [window(12, 11, corrected=0, corrections=0, ms=0)] + end)
+        result = subprocess.run([sys.executable, SCRIPTS / 'profile-trial.py', self.archive],
+                                check=True, capture_output=True, text=True).stdout
+        host, guest = result.split('guest round 1:')
+        for text in ('12 polls', 'capture=1.000  bridge=1.000  world=1.000  correction=1.000',
+                     'forward=1.091', 'restore=4.000  verify=4.000',
+                     'resim=2.400  recapture=2.400', 'forward_alloc=12 calls, 12.000 ms',
+                     'resim_free=12 calls, 12.000 ms',
+                     'priority 7 occurrence 0: 3 calls, 1.100 ms total, 0.500 ms max',
+                     'priority 7 occurrence 1: 2 calls, 3.000 ms total, 2.000 ms max'):
+            self.assertIn(text, host)
+        self.assertIn('forward scope: 200 polygon queries, 80.0% cached geometry', host)
+        self.assertNotIn('priority 1 occurrence', host)
+        self.assertLess(host.index('priority 7 occurrence'), host.index('priority 4 occurrence'))
+        self.assertIn('restore=n/a  verify=n/a', guest)
+        self.assertIn('resim=n/a  recapture=n/a', guest)
+
+    def test_invalid_profiles(self):
+        def complete(n):
+            return [dict(event='network_start', round=n), dict(event='network_tick'),
+                    dict(window(2, 1, 0, 0), round=n), dict(event='confirmed_knockout')]
+
+        for host, guest, expected, error in [
+            ([window()], None, 1, 'one guest diagnostic log'),
+            (complete(1) + complete(2), complete(1), 2, 'guest round 2: missing'),
+            (complete(1) + [dict(event='network_start', round=2)], complete(1), None, 'host round 2: missing'),
+            (complete(1)[:-1], complete(1), 1, 'incomplete profiled round'),
+            ([], [], None, 'No replay profile data'),
+            ([window(polls=0)], [window()], 1, 'zero polls'),
+            ([dict(window(), tasks=[[1]])], [window()], 1, 'invalid replay profile window'),
+            ([window()], [window(), dict(event='replay_uncapped')], 1, 'guest.*uncapped'),
+        ]:
+            with self.subTest(error=error):
+                self.paired(host, guest)
+                with self.assertRaisesRegex(ValueError, error):
+                    profile['report'](self.archive, expected_rounds=expected)
+
+    def test_environment_and_cli_guards(self):
+        with patch.dict(os.environ, {'prismarine_replay_profile': '0',
+                                     'PRISMARINE_REPLAY_NO_LATENCY': '1',
+                                     'PRISMARINE_REPLAY_UNCAPPED': '1', 'KEEP': 'yes'}, clear=True):
+            self.assertEqual(trial['replay_env'](), {'KEEP': 'yes'})
+            self.assertEqual(trial['replay_env'](profile=True),
+                             {'KEEP': 'yes', 'PRISMARINE_REPLAY_PROFILE': '1'})
+            env = trial['replay_env'](profile=True, no_added_latency=True)
+            self.assertEqual(env['PRISMARINE_REPLAY_NO_LATENCY'], '1')
+            with self.assertRaisesRegex(ValueError, 'requires --profile'):
+                trial['replay_env'](no_added_latency=True)
+        for args, error in [([], 'requires --game'), (['--uncapped', '--game', '.'], 'cannot be combined')]:
+            result = subprocess.run([sys.executable, SCRIPTS / 'replay-trial.py', 'host', 'guest',
+                                     '--profile', *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(error, result.stderr)
+
+    def test_run_verifies_before_reporting(self):
+        calls = Mock()
+        calls.build.return_value = self.archive.parent
+        calls.archive_path.return_value = self.archive
+        calls.load.return_value = {'report': calls.report}
+        with patch.dict(trial['run'].__globals__, build=calls.build, launch=calls.launch,
+                        archive_path=calls.archive_path, verify={'verify': calls.verify},
+                        runpy=Mock(run_path=calls.load)), redirect_stdout(StringIO()):
+            trial['run'](Path('unused'), [], [{}, {}], profile=True)
+        self.assertNotIn('PRISMARINE_REPLAY_PROFILE', calls.build.call_args.kwargs['env'])
+        self.assertEqual(calls.launch.call_args.args[5]['PRISMARINE_REPLAY_PROFILE'], '1')
+        self.assertEqual([call[0] for call in calls.mock_calls][-3:], ['verify', 'load', 'report'])
+        calls.report.assert_called_once_with(self.archive, expected_rounds=2)

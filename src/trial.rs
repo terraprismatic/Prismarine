@@ -401,6 +401,14 @@ impl Trial {
         send(stream, &seed).await?;
         status("Seed agreed. Focus TH19. Held controls start on GO.".into());
         let seat = if host { Seat::Host } else { Seat::Guest };
+        let mut simulate = !self.human || self.ticks == TEST_TICKS;
+        if playback && std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1") {
+            simulate = std::env::var("PRISMARINE_REPLAY_NO_LATENCY").as_deref() != Ok("1");
+            status(format!(
+                "Replay profile: {} ms added each way",
+                if simulate { 75 } else { 0 }
+            ));
+        }
         let mut session = Rollback::start(
             Timeline::default(),
             seat,
@@ -409,7 +417,7 @@ impl Trial {
             InputSocket {
                 socket,
                 round: score.round(),
-                simulate: !self.human || self.ticks == TEST_TICKS,
+                simulate,
                 pending: VecDeque::new(),
             },
         )?;
