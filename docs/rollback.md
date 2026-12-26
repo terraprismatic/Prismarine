@@ -77,6 +77,84 @@ and frame, not the two machines' wall clocks.
   sums ticks requested for replay; the native `network_corrected` events
   establish which passes were actually adopted.
 
+## Offline GGRS pacing lab
+
+Use completed trial archives, host first (pass a combined ZIP twice). Cargo
+runs the `pacing_lab` example offline, so fetch the locked dependencies first
+if needed. Neither TH19 nor a signaling server is required.
+
+```powershell
+python -B scripts/pacing-lab.py HOST.zip GUEST.zip
+python -B scripts/pacing-lab.py HOST.zip GUEST.zip --round 3 --scenarios slow-host --delays 2 --limit 600 --realtime --policies current trim --json
+```
+
+The script checks match IDs, rejects conflicting known builds or adapters,
+and verifies the **whole match** before selecting a round or prefix. Each
+case starts two fresh `Rollback<Timeline, usize>` peers. They exchange GGRS
+messages over an in-memory link and submit the original raw controls, not
+already delayed masks. Each peer validates its decisions, replaces corrected
+inputs and checks every newly confirmed pair against the source with the
+chosen delay. The drain holds the last input so it cannot invent a release.
+A missing row or unverified source input fails the run.
+
+### Clocks and controls
+
+- By default, virtual time runs every round, six scenarios, delays 0, 1 and 2
+  (selectable through 9), and `free`, `budget`, `trim`. `free` keeps prediction
+  limits and input waits but adds **no** pacing. It is not the launcher policy.
+- GGRS uses a wall clock for RTT and quality reports. To measure its pacing,
+  use `--realtime` with one round, scenario and delay, and `--limit` from 1
+  through 1200. `current` uses the driver's interval and launcher deadline rule.
+  Both experiments keep that interval as a minimum in real time. Run on an
+  idle machine and reverse policy order to check for scheduling effects.
+- The experiments target `max(2 - delay, 0)` unconfirmed updates, specific to
+  this 50 ms RTT. `budget` adds 1/8 of a frame when the previous 30-update
+  block averaged more than half a tick above target. `trim` adds 1/16 after
+  three consecutive over-target updates and stops requesting extra time as
+  soon as the backlog recovers. Neither experiment changes playable builds.
+
+`equal` models 8 ms of work per seat and 25 ms transit each way. `slow-host`
+and `slow-guest` raise one seat to 17.5 ms; `burst` raises every 120th host
+update to 78 ms. `asymmetric` changes host→guest / guest→host transit to
+40/10 ms and `reverse` to 10/40 ms. A correction costs an extra 1 ms plus
+2.5 ms per replayed tick. These are assumptions, not native measurements.
+The next poll follows the longer of work and one 60 Hz frame, subject to
+pacing deadlines. Prediction waits retry every millisecond.
+
+Mean lead is time-weighted (positive = host ahead); peak lead is absolute.
+Read each seat's correction count alongside replayed ticks and peak depth:
+shallower rewinds can save work even if corrections remain frequent. Replay
+counts include late corrections to delayed source inputs, not synthetic
+padding. Modeled Hz, wait and pacing times cover submission, not drain.
+`--json` also reports mean unconfirmed updates, verification counts, waits
+and, in real time, recommendations `[seen, accepted]`.
+
+### Recorded controls
+
+On `5fa9ddd0-arena`, the default virtual sweeps verified both peers in all
+162 Hisami/Biten (`6e92af4339e294f8`) and 108 Ran/Ran (`f2168e1405593754`)
+cases. More pacing was not always better: on Hisami/Biten `reverse` at delay
+1, `free`, `budget` and `trim` replayed 8,649, 12,613 and 9,442 ticks across
+both seats and all rounds. `budget` also reduced modeled Hz from 60 to 56.46.
+
+Real-time samples below use the first 600 submissions of Hisami/Biten round
+3. Each pair of values is **current → trim**, regardless of execution order.
+
+| Scenario | Delay | Total replayed ticks | Peak rewind | Modeled Hz |
+|---|---:|---:|---:|---:|
+| Equal | 0 | 278 → 278 | 2 → 2 | 58.74 → 58.77 |
+| Slow host | 0 | 349 → 277 | 6 → 3 | 56.03 → 55.28 |
+| Slow host | 2 | 254 → 76 | 4 → 1 | 56.03 → 55.98 |
+| Slow guest, trim first | 2 | 200 → 56 | 4 → 1 | 55.95 → 55.97 |
+| Slow guest, current first | 2 | 207 → 57 | 4 → 1 | 55.94 → 55.92 |
+
+At delay 2 with a slow host, guest corrections only fell from 79 to 76.
+Most of the reduction came from shorter rewinds. At delay 0, fewer replays
+came at a throughput cost. This single-thread scheduler does not reproduce
+native world restoration, rendering, jitter or loss. **Modeled Hz is not
+TH19 FPS.** Check variable latency and native correction costs before using
+backlog as a live pacing signal.
+
 ## Native replay batches
 
 ```powershell

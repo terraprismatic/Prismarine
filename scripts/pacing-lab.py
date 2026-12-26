@@ -1,0 +1,143 @@
+"""Run an offline GGRS pacing experiment on fully verified trial archives."""
+import argparse
+from contextlib import redirect_stdout
+from io import StringIO
+from itertools import product
+import json
+import math
+from pathlib import Path
+import runpy
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile
+
+SCRIPTS = Path(__file__).resolve().parent
+SCENARIOS = ('equal', 'slow-host', 'slow-guest', 'burst', 'asymmetric', 'reverse')
+VIRTUAL_POLICIES = ('free', 'budget', 'trim')
+REALTIME_POLICIES = ('current', 'budget', 'trim')
+COMMAND = ['cargo', 'run', '--quiet', '--locked', '--offline', '--release', '--example', 'pacing_lab']
+PEER_FIELDS = ('corrections', 'replayed', 'peak_depth', 'wait_ms', 'pace_ms')
+
+
+def positive(text):
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('must be positive')
+    return value
+
+
+def verified_inputs(host, guest):
+    verify = runpy.run_path(str(SCRIPTS / 'verify-versus.py'))
+    session = runpy.run_path(str(SCRIPTS / 'triage-versus.py'))['session']
+    with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+        key = verify['match_id'](host, 'host')
+        if not key or key != verify['match_id'](guest, 'guest'):
+            raise ValueError('Expected matching host and guest match IDs')
+        left, right = session(host, key), session(guest, key)
+        for field in ('build', 'adapter'):
+            if field in left and field in right and left[field] != right[field]:
+                raise ValueError(f'Mismatched session {field}: {left[field]} vs {right[field]}')
+        export = Path(folder) / 'verified.json'
+        verify['verify'](host, guest, export)
+        trace = json.loads(export.read_text(encoding='utf8'))
+    return key, left.get('build', right.get('build')), trace.get('rounds', [trace])
+
+
+def number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def validate(rows, request):
+    expected = {(r['round'], s, p, d): len(r['inputs'])
+                for r in request['rounds']
+                for s, p, d in product(request['scenarios'], request['policies'], request['delays'])}
+    if not isinstance(rows, list):
+        raise ValueError('Expected a JSON list of pacing rows')
+    for row in rows:
+        case = tuple(row[k] for k in ('round', 'scenario', 'policy', 'delay'))
+        if type(case[0]) is not int or type(case[3]) is not int or case not in expected:
+            raise ValueError(f'Unexpected or duplicate pacing row: {case}')
+        frames = expected.pop(case)
+        if type(row['frames']) is not int or row['frames'] != frames:
+            raise ValueError(f'Incorrect frame count for {case}: expected {frames}')
+        peers = row['peers']
+        if not isinstance(peers, list) or len(peers) != 2 or any(
+                type(peer['verified']) is not int or peer['verified'] != frames for peer in peers):
+            raise ValueError(f'Unverified source inputs for {case}: expected {frames} per peer')
+        if not all(number(row[k]) for k in ('hz', 'mean_lead', 'peak_lead')) or not all(
+                number(peer[k]) for peer in peers for k in PEER_FIELDS):
+            raise ValueError(f'Invalid pacing metrics for {case}')
+    if expected:
+        raise ValueError(f'Missing pacing rows: {len(expected)} (first: {next(iter(expected))})')
+
+
+def print_table(report):
+    print(f"Match {report['match_id']}  |  build {report['build'] or 'unknown'}"
+          f"  |  {'realtime' if report['realtime'] else 'simulated'}")
+    print('Model Hz is not actual performance. Positive mean lead = host ahead.')
+    print('Host / guest metrics: corrections, replayed, peak depth, wait ms, pace ms.')
+    print('Rnd Scenario    Policy  Delay Frames Model Hz Mean lead Peak lead  Host / Guest')
+    for row in report['results']:
+        peers = ' / '.join(', '.join(f'{peer[k]:g}' for k in PEER_FIELDS) for peer in row['peers'])
+        print(f"{row['round']:>3} {row['scenario']:<11} {row['policy']:<7} {row['delay']:>5} "
+              f"{row['frames']:>6} {row['hz']:>8.2f} {row['mean_lead']:>+9.2f} "
+              f"{row['peak_lead']:>9g}  {peers}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('host', type=Path)
+    parser.add_argument('guest', type=Path)
+    parser.add_argument('--round', type=positive, help='Select one 1-based round (default: all)')
+    parser.add_argument('--limit', type=positive, help='Use at most this many source inputs per round')
+    parser.add_argument('--delays', type=int, choices=range(10), nargs='+', default=[0, 1, 2])
+    parser.add_argument('--scenarios', choices=SCENARIOS, nargs='+', default=list(SCENARIOS))
+    parser.add_argument('--policies', choices=('free', 'current', 'budget', 'trim'), nargs='+',
+                        help='Virtual: free, budget, trim. Realtime: current (GGRS), budget, trim. '
+                             'Defaults to all policies for the selected mode.')
+    parser.add_argument('--realtime', action='store_true', help='Require one round, scenario, delay, and limit <=1200')
+    parser.add_argument('--json', action='store_true', help='Emit the result as JSON instead of a table')
+    args = parser.parse_args(argv)
+    if any(path.suffix != '.zip' for path in (args.host, args.guest)):
+        parser.error('host and guest must be original .zip archives')
+    if args.realtime:
+        if (args.round is None or args.limit is None or args.limit > 1200
+                or len(args.scenarios) != 1 or len(args.delays) != 1):
+            parser.error('--realtime requires --round, --limit <=1200, one scenario, and one delay')
+    allowed = REALTIME_POLICIES if args.realtime else VIRTUAL_POLICIES
+    policies = args.policies or allowed
+    if any(policy not in allowed for policy in policies):
+        mode = '--realtime' if args.realtime else 'virtual mode'
+        parser.error(f'{mode} allows only {", ".join(allowed)} policies')
+    try:
+        key, build, traces = verified_inputs(args.host, args.guest)
+        if args.round is not None and args.round > len(traces):
+            raise ValueError(f'Round {args.round} not found (verified {len(traces)} rounds)')
+        rounds = [dict(round=i, inputs=trace['inputs'][:args.limit])
+                  for i, trace in enumerate(traces, 1) if args.round is None or i == args.round]
+        if not rounds or any(not r['inputs'] for r in rounds):
+            raise ValueError('Selected rounds must have verified source inputs')
+        request = dict(rounds=rounds, delays=list(dict.fromkeys(args.delays)),
+                       scenarios=list(dict.fromkeys(args.scenarios)), policies=list(dict.fromkeys(policies)),
+                       realtime=args.realtime)
+        process = subprocess.run(COMMAND, cwd=SCRIPTS.parent, input=json.dumps(request),
+                                 capture_output=True, text=True, encoding='utf8')
+        if process.returncode:
+            detail = process.stderr.strip()
+            raise ValueError(f'pacing_lab exited with status {process.returncode}' + (f': {detail}' if detail else ''))
+        rows = json.loads(process.stdout)
+        validate(rows, request)
+        report = dict(match_id=key, build=build, realtime=args.realtime, results=rows)
+        if args.json:
+            print(json.dumps(report))
+        else:
+            print_table(report)
+    except (OSError, EOFError, ValueError, KeyError, IndexError, TypeError, BadZipFile) as error:
+        message = f'{parser.prog}: {error}\n'
+    else:
+        return
+    parser.exit(1, message)
+
+
+if __name__ == '__main__':
+    main()

@@ -67,6 +67,8 @@ prismarine-check compare .\local.json .\peer.json
 
 ### Rollback diagnostics
 
+To compare pacing policies without starting TH19, run `python -B scripts/pacing-lab.py HOST.zip GUEST.zip` on a completed match. The [offline GGRS pacing lab](docs/rollback.md#offline-ggrs-pacing-lab) measures replay work under modeled timings, not game FPS.
+
 Start Steam or standalone v1.10c normally and enter a local human vs human Versus round. In PowerShell, run the following for a 15-second sample.
 
 ```powershell
