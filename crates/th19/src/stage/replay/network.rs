@@ -677,7 +677,16 @@ enum Driver {
 }
 
 pub(super) fn checksum(value: &impl serde::Serialize) -> [u8; 32] {
-    Sha256::digest(bincode::serialize(value).expect("fixed world fields")).into()
+    // Each world has a full digest and ten tags. Avoid sizing and allocating
+    // a separate serialization for every tag on every confirmed update.
+    thread_local! {
+        static ENCODED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    ENCODED.with_borrow_mut(|bytes| {
+        bytes.clear();
+        bincode::serialize_into(&mut *bytes, value).expect("fixed world fields");
+        Sha256::digest(bytes.as_slice()).into()
+    })
 }
 
 pub(super) struct Session {
@@ -1330,6 +1339,16 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_checksum_buffer_preserves_wire_digests() {
+        for size in [512, 0, 4, 2048, 1] {
+            let fields = (42u32, vec![17u8; size], [123u32, 456]);
+            let encoded = bincode::serialize(&fields).unwrap();
+            let expected: [u8; 32] = Sha256::digest(encoded).into();
+            assert_eq!(checksum(&fields), expected);
+        }
+    }
 
     #[test]
     fn chained_holds_keep_every_poll_and_reject_skipped_ticks() {

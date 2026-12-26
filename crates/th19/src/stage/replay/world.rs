@@ -133,16 +133,18 @@ fn actor_hash(stage: &Stage, manager: usize, side: usize, scripts: &mut Sha256) 
     // Follow the native dispatch order, never the sorted heap addresses.
     for _ in 0..stage.enemies[side] {
         let actor = node.checked_sub(ENEMY_NODE).ok_or("missing enemy node")?;
-        let generation = get(stage, actor + 0x6858)?;
         let enemy = stage.regions.get(&actor).ok_or("missing enemy")?;
-        if enemy.kind != Kind::Enemy(side, generation) {
+        let mut record = [0; 44];
+        let mut next = [0; 4];
+        if !enemy.read_at(0x6858, &mut record[..4]) || !enemy.read_at(ENEMY_NODE + 4, &mut next) {
+            return Err("missing enemy identity or link");
+        }
+        if enemy.kind != Kind::Enemy(side, u32_at(&record, 0)) {
             return Err("enemy identity changed during world check");
         }
         script_fields(enemy, scripts)?;
         // Archived matches include these two legacy words at +0x516c
         // and +0x5170. The actual flags are in script_fields above.
-        let mut record = [0; 44];
-        record[..4].copy_from_slice(&(generation as u32).to_le_bytes());
         if !enemy.read_at(0x1230, &mut record[4..12])
             || !enemy.read_at(0x1278, &mut record[12..24])
             || !enemy.read_at(0x516c, &mut record[24..32])
@@ -167,7 +169,7 @@ fn actor_hash(stage: &Stage, manager: usize, side: usize, scripts: &mut Sha256) 
             })?;
             hash.update([0]);
         }
-        node = get(stage, node + 4)?;
+        node = u32_at(&next, 0);
     }
     if node != 0 {
         return Err("wrong confirmed enemy count");
