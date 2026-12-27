@@ -498,7 +498,11 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     } else {
         mode.trim()
     };
-    let lobby = marker_text.strip_prefix("title-lobby\n");
+    let lobby = marker_text.strip_prefix("title-lobby\n").or_else(|| {
+        let marker = marker_text.strip_prefix("title-test\n")?;
+        lobby::TEST.store(true, Ordering::Relaxed);
+        Some(marker)
+    });
     let Some(config) = crate::stage::replay::network::parse_marker(lobby.unwrap_or(marker_text)) else {
         return false;
     };
@@ -630,6 +634,9 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     if config.bridge.is_some() {
         scope::register(&mut sites);
         sites.push((hud::TEXT_PASS, hud::draw as *const ()));
+        if waiting_for_lobby() {
+            sites.push((hud::TEXT_LINE, hud::title_line as *const ()));
+        }
         sites.push((TRIAL_CHARACTER, trial_character as *const ()));
         sites.push((TRIAL_GUEST_CHARACTER, trial_guest_character as *const ()));
         sites.push((TRIAL_CARD, trial_card as *const ()));
@@ -886,9 +893,8 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
             ));
         }
     }
-    // Verify the additional text routine we call directly as well as the
-    // calls we redirect. Leave the game's own glyph calls intact.
-    let extra = config.bridge.is_some().then_some(hud::TEXT_LINE);
+    // Non-menu trials call TEXT_LINE directly without redirecting it.
+    let extra = (config.bridge.is_some() && !waiting_for_lobby()).then_some(hud::TEXT_LINE);
     for site in sites.iter().map(|(site, _)| *site).chain(extra) {
         let mut bytes = [0; 5];
         let mut prefix = [0u8; 6];
@@ -1039,7 +1045,7 @@ unsafe extern "C" fn poll_devices() -> i32 {
     let result =
         unsafe { std::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(base + 0xb8760)() };
     if waiting_for_lobby() {
-        if let Err(reason) = lobby::poll(base).and_then(|_| selection::inject(base, [0; 2])) {
+        if let Err(reason) = lobby::poll(base) {
             crate::stage::replay::end(Err(reason));
         }
         return result;
@@ -1188,6 +1194,7 @@ fn menu_input(base: usize) {
         }
     } else {
         match (screen, cursor, count, mode, matchup, p1, p2) {
+            (1, 2, 8, ..) if crate::stage::replay::network::LOBBY_SETTINGS.get().is_some() => [16, 0, 16],
             (1, 0, 8, ..) | (8, 0..=2, 4, 2, 0, ..) => [0x20, 0, 0x20],
             (1, 1, 8, ..) | (9, 0, 5, ..) | (8, 3, 4, 2, 0, ..) | (11, 0, 19, 2, 0, 0, 0..=1) => {
                 [1, 0, 1]

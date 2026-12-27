@@ -152,7 +152,7 @@ impl Setup {
         }
         staging.started = true;
         *started = true;
-        let first_log = if marker.starts_with("offline-host") || marker.starts_with("title-lobby\n") {
+        let first_log = if marker.starts_with("title-test") || marker.starts_with("offline-host") || marker.starts_with("title-lobby\n") {
             HOST
         } else {
             GUEST
@@ -872,7 +872,7 @@ async fn menu_test() -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let token = rand::random::<u128>();
-    let marker = lobby_marker(listener.local_addr()?.port(), token);
+    let marker = lobby_marker(listener.local_addr()?.port(), token).replacen("title-lobby", "title-test", 1);
     let logs = directory()?.join("logs");
     fs::create_dir_all(&logs)?;
     let mut started = false;
@@ -883,20 +883,22 @@ async fn menu_test() -> Result<()> {
             return Err("Unexpected title client".into());
         }
         send(&mut stream, &(3u32, token)).await?;
-        for _ in 0..20 {
+        for _ in 0..30 {
             if read::<LobbyAction>(&mut stream).await? != LobbyAction::Ping {
                 return Err("Unexpected manual menu action".into());
             }
             let log = fs::read_to_string(setup.game.join(HOST))?;
-            if log.lines().any(|line| serde_json::from_str::<serde_json::Value>(line)
-                .is_ok_and(|row| row["event"] == "lobby_draw")) {
+            if ["title_draw", "lobby_draw", "title_test_complete"].iter().all(|event| {
+                log.lines().any(|line| serde_json::from_str::<serde_json::Value>(line)
+                    .is_ok_and(|row| row["event"] == *event))
+            }) {
                 send(&mut stream, &LobbyReply::Exit).await?;
                 return Ok(());
             }
             send(&mut stream, &LobbyReply::Idle).await?;
         }
         send(&mut stream, &LobbyReply::Exit).await?;
-        Err("Title overlay did not draw".into())
+        Err("Title navigation test did not complete".into())
     }.await;
     if started {
         setup.collect(&logs, None, None, "host").await?;

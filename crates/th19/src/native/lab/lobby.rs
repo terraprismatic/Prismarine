@@ -1,9 +1,12 @@
 //! Title-screen netplay UI. Device neutralization and bridge handoff belong to lab.
-use super::{LocalMemory, hud, lobby_exchange, menu_state, selection::navigation_keys};
+use super::{
+    LocalMemory, hud, lobby_exchange,
+    selection::{inject, navigation_keys},
+};
 use crate::{
     bridge::{LobbyAction, LobbyReply},
     layout,
-    observe::word,
+    observe::{update_tasks, word},
 };
 use std::{
     cell::RefCell,
@@ -18,12 +21,12 @@ const LEFT: u8 = 64;
 const RIGHT: u8 = 128;
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 const ROOM_ROWS: usize = 5;
-const MAIN: [&str; 5] = [
+const HOME: [&str; 2] = ["Play Matches", "View Replay"];
+const MAIN: [&str; 4] = [
     "Quick queue",
     "Host a public room",
     "Browse compatible rooms",
-    "Back to title",
-    "Quit TH19",
+    "Back",
 ];
 const GLYPHS: &[u8] = b" ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.";
 
@@ -89,6 +92,7 @@ fn step(index: usize, count: usize, pressed: u8) -> usize {
 enum Screen {
     #[default]
     Title,
+    Home(usize),
     Main(usize),
     Edit(Title),
     Rooms {
@@ -102,12 +106,63 @@ enum Screen {
 #[derive(Default)]
 struct Menu {
     screen: Screen,
+    selected: bool,
+    swallow: bool,
     held: Option<u8>,
     next_poll: Option<Instant>,
     notice: Option<&'static str>,
 }
 
+// The embedded menu starts at +2c. During fades TH19 disables entries;
+// never intercept a partial table or a different priority-11 screen.
+fn title_cursor(base: usize) -> Option<u32> {
+    let read = |addr| word(&LocalMemory, addr);
+    let app = read(base + layout::APP_ROOT)? as usize;
+    let (_, _, menu) = update_tasks(&LocalMemory, app)?
+        .into_iter()
+        .find(|t| t.0 == 11)?;
+    if read(menu + 0x18)? != 1 || read(menu + 0x34)? != 8 || read(menu + 0x100)? != 0 {
+        return None;
+    }
+    read(menu + 0x2c).filter(|&cursor| cursor < 8)
+}
+
 impl Menu {
+    // Keep the real cursor on Online VS (2). From below, let TH19 move
+    // 3 -> 2; from above, consume Down. Reverse those moves on departure.
+    fn route(&mut self, cursor: u32, sample: u8, repeat: u8) -> bool {
+        if !matches!(self.screen, Screen::Title) {
+            return true;
+        }
+        if cursor != 2 {
+            self.selected = false;
+        }
+        if self.swallow {
+            self.swallow = sample & (UP | DOWN | SHOT | BOMB) != 0;
+            return true;
+        }
+        if sample & (SHOT | BOMB) != 0 {
+            return self.selected;
+        }
+        let direction = (sample & !self.held.unwrap_or(sample) | repeat) & (UP | DOWN);
+        match (cursor, self.selected, direction) {
+            (2, false, DOWN) | (2, true, UP) => {
+                self.selected = !self.selected;
+                self.swallow = true;
+                true
+            }
+            (3, false, UP) => {
+                self.selected = true;
+                false
+            }
+            (2, true, DOWN) => {
+                self.selected = false;
+                false
+            }
+            _ => self.selected,
+        }
+    }
+
     fn input(&mut self, sample: u8) -> (bool, Option<LobbyAction>) {
         let previous = self.held.replace(sample);
         let pressed = previous.map_or(0, |old| sample & !old);
@@ -116,13 +171,25 @@ impl Menu {
         }
         self.notice = None;
         let action = match &mut self.screen {
-            Screen::Title if pressed & SHOT != 0 => {
-                self.screen = Screen::Main(0);
+            Screen::Title if self.selected && pressed & SHOT != 0 => {
+                self.screen = Screen::Home(0);
+                None
+            }
+            Screen::Home(cursor) => {
+                if pressed & BOMB != 0 {
+                    self.screen = Screen::Title;
+                } else if pressed & SHOT != 0 {
+                    if *cursor == 0 {
+                        self.screen = Screen::Main(0);
+                    }
+                } else {
+                    *cursor = step(*cursor, HOME.len(), pressed);
+                }
                 None
             }
             Screen::Main(cursor) => {
                 if pressed & BOMB != 0 {
-                    self.screen = Screen::Title;
+                    self.screen = Screen::Home(0);
                     None
                 } else if pressed & SHOT != 0 {
                     match *cursor {
@@ -132,11 +199,10 @@ impl Menu {
                             None
                         }
                         2 => Some(LobbyAction::Browse),
-                        3 => {
-                            self.screen = Screen::Title;
+                        _ => {
+                            self.screen = Screen::Home(0);
                             None
                         }
-                        _ => Some(LobbyAction::Quit),
                     }
                 } else {
                     *cursor = step(*cursor, MAIN.len(), pressed);
@@ -209,7 +275,7 @@ impl Menu {
                 } else if matches!(self.screen, Screen::Waiting) {
                     self.screen = Screen::Main(0);
                 }
-                self.notice = Some("Lobby request failed. Try again.");
+                self.notice = Some("Room service unavailable or request failed.");
             }
         }
         true
@@ -218,10 +284,14 @@ impl Menu {
     fn lines(&self) -> Vec<String> {
         let mut lines = vec!["PRISMARINE NETPLAY".into()];
         match &self.screen {
-            Screen::Title => lines.extend([
-                "> Prismarine".into(),
-                "Shot to open netplay (P1 controls)".into(),
-            ]),
+            Screen::Title => return Vec::new(),
+            Screen::Home(cursor) => {
+                for (i, label) in HOME.iter().enumerate() {
+                    lines.push(choice(i == *cursor, label));
+                }
+                lines.push("Up/Down: select   Shot: confirm   Bomb: back".into());
+                return lines;
+            }
             Screen::Main(cursor) => {
                 for (i, label) in MAIN.iter().enumerate() {
                     lines.push(choice(i == *cursor, label));
@@ -289,32 +359,50 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
         }
         PING.set(Some(Instant::now()));
     }
-    if !matches!(menu_state(&LocalMemory, base), Some((1, _, 8, ..))) {
+    let cursor = title_cursor(base);
+    if TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        smoke_poll(base, cursor)?;
+    }
+    let Some(cursor) = cursor else {
+        hud::title(None);
         MENU.with_borrow_mut(|menu| {
-            if menu.held.take().is_some() {
+            if menu.held.is_some() {
+                *menu = Menu::default();
                 hud::overlay(Vec::new());
             }
         });
         return Ok(());
-    }
-    if MENU.with_borrow(|menu| matches!(menu.screen, Screen::Closed)) {
-        return Ok(());
-    }
+    };
     let raw = word(&LocalMemory, base + layout::P1_INPUT).ok_or("missing lobby device poll")?;
     let shared = word(
         &LocalMemory,
         base + layout::P1_INPUT + 2 * layout::INPUT_BLOCK_LEN,
     )
     .unwrap_or_default();
-    let buttons =
-        (raw | shared) as u8 | navigation_keys() | u8::from((raw | shared) & 0x80000 != 0);
-    let (mut redraw, action) = MENU.with_borrow_mut(|menu| {
+    let mut buttons = (raw | shared) as u8 | u8::from((raw | shared) & 0x80000 != 0);
+    if !TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        buttons |= navigation_keys();
+    }
+    let repeated = [0, 2].into_iter().fold(0u8, |mask, side| {
+        mask | word(
+            &LocalMemory,
+            base + layout::P1_INPUT + side * layout::INPUT_BLOCK_LEN + 8,
+        )
+        .unwrap_or_default() as u8
+    });
+    let (mut redraw, action, consume) = MENU.with_borrow_mut(|menu| {
+        let consume = menu.route(cursor, buttons, repeated);
+        hud::title(Some(menu.selected));
         let (redraw, action) = menu.input(buttons);
         (
             redraw,
             action.or_else(|| menu.due(Instant::now()).then_some(LobbyAction::Poll)),
+            consume,
         )
     });
+    if consume {
+        inject(base, [0; 2])?;
+    }
     if let Some(action) = action {
         let reply = match lobby_exchange(action.clone()) {
             Ok(reply) => reply,
@@ -325,10 +413,91 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
         };
         redraw |= MENU.with_borrow_mut(|menu| menu.reply(&action, reply, Instant::now()));
     }
+    if !super::waiting_for_lobby() {
+        hud::title(None);
+    }
     if redraw {
         hud::overlay(MENU.with_borrow(Menu::lines));
     }
     Ok(())
+}
+
+pub(super) static TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// --menu-test drives both dispatchers through the device blocks. Check
+// the previous pulse's effect before allowing the next one.
+fn smoke_poll(base: usize, cursor: Option<u32>) -> Result<(), &'static str> {
+    use crate::probe::report;
+    use serde_json::json;
+    use std::cell::Cell;
+    thread_local! { static TICK: Cell<usize> = const { Cell::new(0) }; }
+    const STEPS: &[(u32, &str, u8)] = &[
+        (0, "stock", UP),
+        (7, "stock", DOWN),
+        (0, "stock", DOWN),
+        (1, "stock", DOWN),
+        (2, "stock", DOWN),
+        (2, "title", SHOT),
+        (2, "play", DOWN),
+        (2, "replay", SHOT),
+        (2, "replay", BOMB),
+        (2, "title", SHOT),
+        (2, "play", SHOT),
+        (2, "rooms", BOMB),
+        (2, "play", BOMB),
+        (2, "title", DOWN),
+        (3, "stock", DOWN),
+        (4, "stock", DOWN),
+        (5, "stock", DOWN),
+        (6, "stock", DOWN),
+        (7, "stock", UP),
+        (6, "stock", UP),
+        (5, "stock", UP),
+        (4, "stock", UP),
+        (3, "stock", UP),
+        (2, "title", UP),
+        (2, "stock", UP),
+        (1, "stock", SHOT),
+    ];
+    let tick = TICK.get();
+    let index = tick.saturating_sub(300) / 12;
+    let mut input = 0;
+    if index == STEPS.len() {
+        if matches!(super::menu_state(&LocalMemory, base), Some((9, _, 5, ..))) {
+            report(json!({"event":"title_test_complete"}));
+            TICK.set(usize::MAX);
+        }
+    } else if let Some(cursor) = cursor
+        && index < STEPS.len()
+    {
+        TICK.set(tick + 1);
+        if tick >= 300 {
+            let (expected, screen, button) = STEPS[index];
+            if tick.is_multiple_of(12) {
+                let actual = MENU.with_borrow(|menu| match menu.screen {
+                    Screen::Title if menu.selected => "title",
+                    Screen::Title => "stock",
+                    Screen::Home(0) => "play",
+                    Screen::Home(1) => "replay",
+                    Screen::Main(0) => "rooms",
+                    _ => "unexpected",
+                });
+                report(
+                    json!({"event":"title_test_step","index":index,"cursor":cursor,"screen":actual}),
+                );
+                if (cursor, actual) != (expected, screen) {
+                    return Err("unexpected title navigation");
+                }
+            }
+            if tick % 12 < 3 {
+                input = button;
+            }
+            if index + 1 == STEPS.len() {
+                TICK.set(300 + STEPS.len() * 12);
+            }
+        }
+    }
+    super::selection::inject_devices(base, [input, 0, input])
 }
 
 #[cfg(test)]
@@ -337,15 +506,67 @@ mod tests {
 
     #[test]
     fn held_shot_does_not_open_or_queue_until_pressed_again() {
-        let mut menu = Menu::default();
+        let mut menu = Menu {
+            selected: true,
+            ..Menu::default()
+        };
         assert_eq!(menu.input(SHOT).1, None);
         assert!(matches!(menu.screen, Screen::Title));
+        menu.input(0);
+        assert_eq!(menu.input(SHOT).1, None);
+        assert!(matches!(menu.screen, Screen::Home(0)));
+        assert_eq!(menu.input(SHOT).1, None);
         menu.input(0);
         assert_eq!(menu.input(SHOT).1, None);
         assert!(matches!(menu.screen, Screen::Main(0)));
         assert_eq!(menu.input(SHOT).1, None);
         menu.input(0);
         assert_eq!(menu.input(SHOT).1, Some(LobbyAction::Queue));
+    }
+
+    #[test]
+    fn replay_is_inert_and_back_restores_the_virtual_row() {
+        let mut menu = Menu {
+            held: Some(0),
+            ..Menu::default()
+        };
+        for (cursor, button, consumed) in [
+            (2, DOWN, true),
+            (2, SHOT, true),
+            (2, UP, true),
+            (2, SHOT, true),
+            (2, SHOT, true),
+        ] {
+            assert_eq!(menu.route(cursor, button, 0), consumed);
+            assert_eq!(menu.input(button).1, None);
+            menu.route(cursor, 0, 0);
+            menu.input(0);
+        }
+        assert!(matches!(menu.screen, Screen::Home(1)));
+        assert!(menu.route(2, BOMB, 0));
+        menu.input(BOMB);
+        assert!(matches!(menu.screen, Screen::Title) && menu.selected);
+        assert!(menu.lines().is_empty());
+        assert!(menu.route(2, BOMB, 0));
+        menu.input(0);
+        assert!(!menu.route(2, DOWN, 0));
+        assert!(!menu.selected);
+    }
+
+    #[test]
+    fn stock_confirm_and_wrap_are_not_intercepted() {
+        for cursor in 0..8 {
+            let mut menu = Menu {
+                held: Some(0),
+                ..Menu::default()
+            };
+            assert!(!menu.route(cursor, SHOT, 0));
+            assert_eq!(menu.input(SHOT).1, None);
+            assert!(matches!(menu.screen, Screen::Title));
+        }
+        let mut menu = Menu::default();
+        assert!(!menu.route(0, UP, 0));
+        assert!(!menu.route(7, DOWN, 0));
     }
 
     #[test]
