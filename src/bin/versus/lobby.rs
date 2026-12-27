@@ -147,6 +147,10 @@ impl Config {
     }
 }
 
+pub(super) fn signal_url() -> Option<String> {
+    env::var("PRISMARINE_SIGNAL_URL").ok().filter(|url| !url.is_empty())
+}
+
 pub(super) async fn serve(
     listener: TcpListener,
     token: u128,
@@ -155,17 +159,19 @@ pub(super) async fn serve(
     adapter: [u8; 32],
     delay: Option<u8>,
     cancel: &mut oneshot::Receiver<()>,
-    url: String,
+    url: Option<String>,
 ) -> Result<(ConnectedRoom, Trial, Role)> {
     if !valid_name(username) {
         return Err("Invalid lobby username".into());
     }
-    let config = std::sync::Arc::new(Config {
-        url,
-        manifest: manifest.clone(),
-        username: username.into(),
-        adapter,
-        delay,
+    let config = url.map(|url| {
+        std::sync::Arc::new(Config {
+            url,
+            manifest: manifest.clone(),
+            username: username.into(),
+            adapter,
+            delay,
+        })
     });
     let mut stream = tokio::select! {
         biased;
@@ -249,7 +255,9 @@ pub(super) async fn serve(
                 }
             }
             LobbyAction::Poll => {}
+            _ if config.is_none() => state = LobbyReply::Failed,
             action => {
+                let config = config.as_ref().expect("configured lobby");
                 let work = match action {
                     LobbyAction::Browse => Some(Work::Browse),
                     LobbyAction::Host(title) if menu_title(&title) => Some(Work::Host(title)),
@@ -367,7 +375,7 @@ mod tests {
             [3; 32],
             Some(4),
             &mut host_cancel,
-            url.clone(),
+            Some(url.clone()),
         ));
         let guest = Box::pin(serve(
             guest_listener,
@@ -377,7 +385,7 @@ mod tests {
             [3; 32],
             Some(8),
             &mut guest_cancel,
-            url.clone(),
+            Some(url.clone()),
         ));
         let adapters = async {
             let (mut host, mut guest) =
@@ -461,7 +469,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lobby_quit_replies_exit_and_disconnects() -> Result<()> {
+    async fn offline_lobby_rejects_network_actions_and_keeps_bridge_open() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let install = manifest();
@@ -475,7 +483,7 @@ mod tests {
                 [3; 32],
                 None,
                 &mut cancel,
-                "ws://127.0.0.1:0/v1/signal".into(),
+                None,
             )
             .await;
             assert!(
@@ -485,6 +493,18 @@ mod tests {
         };
         let adapter = async {
             let mut stream = client(addr, 303).await?;
+            for action in [
+                LobbyAction::Browse,
+                LobbyAction::Host("Offline Room".into()),
+                LobbyAction::Join(0),
+                LobbyAction::Queue,
+            ] {
+                assert_eq!(request(&mut stream, action).await?, LobbyReply::Failed);
+                assert_eq!(request(&mut stream, LobbyAction::Poll).await?, LobbyReply::Failed);
+                assert_eq!(request(&mut stream, LobbyAction::Ping).await?, LobbyReply::Idle);
+                assert_eq!(request(&mut stream, LobbyAction::Cancel).await?, LobbyReply::Idle);
+                assert_eq!(request(&mut stream, LobbyAction::Poll).await?, LobbyReply::Idle);
+            }
             assert_eq!(
                 request(&mut stream, LobbyAction::Quit).await?,
                 LobbyReply::Exit

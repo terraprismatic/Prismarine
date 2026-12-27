@@ -615,7 +615,7 @@ impl Session {
         mut cancel: oneshot::Receiver<()>,
         log_role: &mut &'static str,
     ) -> Result<Outcome> {
-        let url = env::var("PRISMARINE_SIGNAL_URL")?;
+        let url = lobby::signal_url();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let token = rand::random::<u128>();
         let port = listener.local_addr()?.port();
@@ -624,7 +624,11 @@ impl Session {
         let mut details = None;
         let result: Result<Outcome> = async {
             setup.launch(&marker, None, false, &mut started).await?;
-            self.status("Choose Prismarine on the TH19 title screen");
+            self.status(if url.is_some() {
+                "Choose Prismarine on the TH19 title screen"
+            } else {
+                "Choose Prismarine on the TH19 title screen. Online rooms are unavailable without PRISMARINE_SIGNAL_URL."
+            });
             let _ = self.events.send(Event::Starting);
             let (mut room, trial, role) = lobby::serve(
                 listener, token, &setup.manifest, username, setup.digest(), delay, &mut cancel, url,
