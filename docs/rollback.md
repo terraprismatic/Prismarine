@@ -246,6 +246,30 @@ above 25 ms after rewinds had a preceding `total_us` above 16.67 ms, versus
 386/1196 without rewinds. The remaining interval includes the game update,
 drawing, logging and pacing; it cannot be attributed to scope collisions.
 
+## Replay consecutive native matches
+
+Give `scripts/replay-session.py` ordered host/guest pairs, one pair per
+match. Omit `--game` to validate the tapes without launching. For example:
+
+```powershell
+python -B scripts/replay-session.py HOST1.zip GUEST1.zip HOST2.zip GUEST2.zip --game target/phase1-clean-13922 --uncapped
+```
+
+The developer adapter reuses one socket and both native processes, drives
+normal selection with each tape's picks and uses the archived round seeds
+and inputs. It requests exit on the last return to selection. The script
+splits and verifies the resulting session, not equality to the original
+standalone matches. Enemy counters persist across the session. Check each
+`rematch_ready` for retained storage, and check `replay_uncapped` per round
+before interpreting an uncapped test. Never use this mode to estimate FPS.
+
+In local session `49d1d0890640963b`, Suika/Orin, Aunn/Orin, Nazrin/Mamizou,
+Ran/Ran and Suika/Orin completed 83,933 matching updates. The second match
+ended by timeout. Both seats returned to selection five times. In probe
+`5c5f66d4bb8c5c84`, priorities 26 and 40 retained their original arguments;
+only priorities 10 and 11 had reconstructed menu objects. Compare against
+that process's pre-game menu, not an empty stage-manager list.
+
 ## Probe the return to character select
 
 For a completed paired fixture, add `--post-match neutral`, `--post-match confirm`

@@ -215,6 +215,11 @@ fn result_message(base: usize) -> Option<u32> {
         .filter(|p| *p != 0)
 }
 
+fn selection_tasks(base: usize) -> Option<Vec<(u32, usize, usize)>> {
+    let app = crate::observe::word(&LocalMemory, base + layout::APP_ROOT)?;
+    update_tasks(&LocalMemory, app as usize)
+}
+
 pub(super) fn return_to_menu(base: usize, tick: u32, winner: usize) -> Result<()> {
     if tick == 0 {
         MENU.set(Menu {
@@ -249,6 +254,7 @@ pub(super) fn return_to_menu(base: usize, tick: u32, winner: usize) -> Result<()
         hud::overlay(Vec::new());
         AUTO_MENU.store(true, Ordering::Relaxed);
     } else if tick >= 900 {
+        report(json!({"event":"selection_tasks","tasks":selection_tasks(base)}));
         report(
             json!({"event":"rematch_timeout","menu":menu,"root":root,"stage_gone":network::stage_gone(base)}),
         );
@@ -324,6 +330,8 @@ fn valid_count(count: u32, returned: bool) -> bool {
 }
 
 pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
+    #[cfg(feature = "trial-replay")]
+    let settings = network::selection_settings(settings);
     MENU.with_borrow_mut(|menu| {
         if menu.done {
             inject(base, [0; 2])?;
@@ -352,6 +360,7 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
             return Ok(true);
         }
         if menu.tick == 0 && !menu.returned {
+            network::remember_menu(base, selection_tasks(base));
             network::trial_cards(base, Pick::DEFAULTS);
         }
         let state = read_state(base, [a, b])?;

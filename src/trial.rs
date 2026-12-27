@@ -114,9 +114,14 @@ impl Trial {
         human: bool,
         pick: Pick,
     ) -> Result<Self> {
-        let rematch = human
-            && ticks == ROUND_LIMIT
-            && std::env::var("PRISMARINE_REMATCH").as_deref() == Ok("1");
+        let rematch = ticks == ROUND_LIMIT
+            && if human {
+                std::env::var("PRISMARINE_REMATCH").as_deref() == Ok("1")
+            } else {
+                // Only the full-length local two-seat test uses this combination.
+                std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_some()
+                    && std::env::var("PRISMARINE_REPLAY_SESSION").as_deref() == Ok("1")
+            };
         Self::prepare_mode(
             room,
             role,

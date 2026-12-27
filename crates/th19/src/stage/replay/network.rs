@@ -87,9 +87,77 @@ struct Recording {
 }
 
 #[cfg(feature = "trial-replay")]
+#[derive(serde::Deserialize)]
+struct RecordedMatch {
+    picks: [Pick; 2],
+    rounds: Vec<Recording>,
+}
+
+#[cfg(feature = "trial-replay")]
+static SESSION: std::sync::OnceLock<Vec<RecordedMatch>> = std::sync::OnceLock::new();
+
+#[cfg(feature = "trial-replay")]
+fn valid_rounds(rounds: &[Recording]) -> bool {
+    (1..=3).contains(&rounds.len())
+        && rounds.iter().all(|r| {
+            valid_seed(r.seed)
+                && !r.inputs.is_empty()
+                && r.inputs.len() <= ROUND_LIMIT + 18
+                && r.victory.iter().all(|v| v & !crate::bridge::MOVEMENT == 0)
+        })
+}
+
+#[cfg(feature = "trial-replay")]
+fn current_recording() -> Option<&'static RecordedMatch> {
+    let matches = SESSION.get()?;
+    // Character selection starts before the first bridge handshake.
+    let index = MATCH_NUMBER.get().unwrap_or(1) as usize - 1;
+    Some(
+        matches
+            .get(index)
+            .unwrap_or_else(|| end(Err("missing session match"))),
+    )
+}
+
+#[cfg(feature = "trial-replay")]
+pub(crate) fn selection_settings(mut settings: Settings) -> Settings {
+    if !settings.human
+        && settings.bridge.is_some()
+        && settings.delay == Some(0)
+        && settings.script.ticks() == ROUND_LIMIT
+        && std::env::var("PRISMARINE_REPLAY_SESSION").as_deref() == Ok("1")
+    {
+        SESSION.get_or_init(|| {
+            let matches: Vec<RecordedMatch> = std::env::var_os("PRISMARINE_TRIAL_REPLAY")
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_else(|| end(Err("invalid session recording")));
+            if matches.first().map(|m| m.picks) != Some(settings.picks)
+                || matches
+                    .iter()
+                    .any(|m| !m.picks.into_iter().all(Pick::valid) || !valid_rounds(&m.rounds))
+            {
+                end(Err("invalid session choices or rounds"));
+            }
+            matches
+        });
+        settings.picks = current_recording().unwrap().picks;
+    }
+    settings
+}
+
+#[cfg(feature = "trial-replay")]
 fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
     if settings.human || settings.bridge.is_none() || settings.delay != Some(0) {
         return None;
+    }
+    if let Some(recording) = current_recording() {
+        return Some(
+            recording
+                .rounds
+                .get(usize::from(round - 1))
+                .unwrap_or_else(|| end(Err("missing session round"))),
+        );
     }
     static DATA: std::sync::OnceLock<Vec<Recording>> = std::sync::OnceLock::new();
     let data = DATA.get_or_init(|| {
@@ -100,13 +168,7 @@ fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_else(|| end(Err("invalid local trial recording")));
-        if !(1..=3).contains(&rounds.len())
-            || rounds.iter().any(|r| {
-                !valid_seed(r.seed)
-                    || r.inputs.len() > ROUND_LIMIT + 18
-                    || r.victory.iter().any(|v| v & !crate::bridge::MOVEMENT != 0)
-            })
-        {
+        if !valid_rounds(&rounds) {
             end(Err("invalid local trial rounds"));
         }
         rounds
@@ -338,11 +400,14 @@ pub(crate) fn select(
     let (port, token) = settings.bridge.ok_or("missing selection bridge")?;
     let mut lock = WIRE.lock().map_err(|_| "lost launcher socket")?;
     if lock.is_none() {
-        let (wire, persistent) = Wire::trial(
-            port,
-            token,
-            settings.human && settings.script.ticks() == ROUND_LIMIT,
-        )?;
+        let allow = settings.human && settings.script.ticks() == ROUND_LIMIT;
+        #[cfg(feature = "trial-replay")]
+        let allow = allow || SESSION.get().is_some();
+        let (wire, persistent) = Wire::trial(port, token, allow)?;
+        #[cfg(feature = "trial-replay")]
+        if !persistent && SESSION.get().is_some() {
+            return Err("launcher did not negotiate session playback");
+        }
         MATCH_NUMBER.set(persistent.then_some(1));
         *lock = Some(wire);
     }
@@ -559,15 +624,37 @@ impl Run {
     }
 }
 
-fn stage_tasks_gone(base: usize, tasks: &[(u32, usize, usize)]) -> bool {
-    // A truncated walk cannot prove that the old managers disappeared.
+type MenuTasks = Vec<(u32, usize, usize)>;
+thread_local! {
+    static INITIAL_MENU: RefCell<Option<MenuTasks>> = const { RefCell::new(None) };
+}
+
+// The selectors and menu are reconstructed. The priority 26 and 40
+// managers, however, already exist before game one and survive teardown.
+fn menu_signature(base: usize, mut tasks: MenuTasks) -> Option<MenuTasks> {
     if tasks.len() >= crate::observe::UPDATE_TASK_LIMIT || !tasks.iter().any(|t| t.0 == 11) {
-        return false;
+        return None;
     }
-    !tasks.iter().any(|&(_, callback, _)| {
-        MANAGERS
-            .iter()
-            .any(|&(_, _, rva, _, _)| callback == base + rva)
+    for (priority, callback, argument) in &mut tasks {
+        if let Some((_, expected, _, _, _)) = MANAGERS.iter().find(|m| *callback == base + m.2)
+            && (!matches!(*priority, 26 | 40) || priority != expected || *argument == 0)
+        {
+            return None;
+        }
+        if matches!(*priority, 10 | 11) {
+            *argument = 0;
+        }
+    }
+    Some(tasks)
+}
+
+pub(crate) fn remember_menu(base: usize, tasks: Option<MenuTasks>) {
+    INITIAL_MENU.set(tasks.and_then(|tasks| menu_signature(base, tasks)));
+}
+
+fn stage_tasks_gone(base: usize, tasks: MenuTasks) -> bool {
+    INITIAL_MENU.with_borrow(|initial| {
+        initial.is_some() && menu_signature(base, tasks).as_ref() == initial.as_ref()
     })
 }
 
@@ -577,7 +664,7 @@ pub(crate) fn stage_gone(base: usize) -> bool {
     word(memory, base + layout::ROUND_ROOT) == Some(0)
         && word(memory, base + layout::APP_ROOT)
             .and_then(|app| update_tasks(memory, app as usize))
-            .is_some_and(|tasks| stage_tasks_gone(base, &tasks))
+            .is_some_and(|tasks| stage_tasks_gone(base, tasks))
 }
 
 // Only called from the returned unready Versus menu, before any new input.
@@ -590,6 +677,11 @@ pub(crate) fn rematch(base: usize, registry: &Mutex<Allocations>, leave: bool) -
     let (score, ids) = RUN.with_borrow(|run| (run.score, run.completed_match()));
     let ids = ids?;
 
+    #[cfg(feature = "trial-replay")]
+    let leave = leave
+        || SESSION
+            .get()
+            .is_some_and(|matches| next as usize > matches.len());
     let (discarded, bytes) = spawns::match_boundary()?;
     #[cfg(feature = "enemy-arena")]
     let retained = registry
@@ -1513,18 +1605,20 @@ mod tests {
     fn rematch_waits_for_old_stage_tasks_even_with_a_menu() {
         let base = 0x400000;
         let menu = (11, base + 1, 2);
-        assert!(!stage_tasks_gone(base, &[]));
-        assert!(!stage_tasks_gone(
-            base,
-            &[menu; crate::observe::UPDATE_TASK_LIMIT]
-        ));
+        let persistent = (26, base + 0xdd6b0, 3);
+        remember_menu(base, Some(vec![menu, persistent]));
+        assert!(!stage_tasks_gone(base, vec![]));
+        assert!(menu_signature(base, vec![menu; crate::observe::UPDATE_TASK_LIMIT]).is_none());
         for (slot, priority, callback, _, _) in MANAGERS {
             assert!(!stage_tasks_gone(
                 base,
-                &[menu, (priority, base + callback, slot)]
+                vec![menu, persistent, (priority, base + callback, slot)]
             ));
         }
-        assert!(stage_tasks_gone(base, &[menu]));
+        assert!(!stage_tasks_gone(base, vec![menu, (26, base + 0xdd6b0, 4)]));
+        assert!(stage_tasks_gone(base, vec![(11, base + 1, 5), persistent]));
+        remember_menu(base, None);
+        assert!(!stage_tasks_gone(base, vec![menu, persistent]));
     }
 
     #[test]
