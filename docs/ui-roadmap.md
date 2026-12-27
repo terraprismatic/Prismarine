@@ -54,14 +54,17 @@ spectator transport is required for the first playable menu.
 
 ### UI-1 — Title entry and first submenu (next)
 
-- [ ] Inspect title cursor movement, entry count, drawing and dispatch. Choose
-  native insertion or a virtual entry based on actual TH19 behaviour. Keep
-  installed game files unchanged.
-- [ ] Add Prismarine, Play Matches and the inactive View Replay entry. Separate
+- [x] Inspect title cursor movement, entry count, drawing and dispatch. Use a
+  virtual row below Online VS Mode, keeping the eight stock dispatch slots
+  and game executable unchanged.
+- [x] Add Prismarine, Play Matches and the inactive View Replay entry. Separate
   local menu navigation from network availability. Preserve the old launcher
   path while this is experimental.
-- [ ] Verify every stock option, wraparound, held buttons, cancel/re-entry,
-  keyboard and controller at 640×480 and 1280×960. Run without a room server.
+- [ ] Verify physical keyboard and controller input, readability and stock
+  actions at 640×480 and 1280×960. The offline `--menu-test` passed at both
+  sizes with existing score data: all eight stock cursor positions, wraparound,
+  held confirm, inactive replay, cancel/re-entry and stock VS dispatch. A
+  config-only profile did not reach the test; check first-run behavior.
 
 **Done when:** a player can enter and leave Prismarine repeatedly, then use a
 stock option normally. View Replay never starts a game or a network request.
