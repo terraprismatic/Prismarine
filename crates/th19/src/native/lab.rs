@@ -221,7 +221,9 @@ unsafe extern "C" fn trial_reset() {
 }
 
 fn trial_selection(base: usize) -> Option<[crate::bridge::Pick; 2]> {
-    if !AUTO_MENU.load(Ordering::Relaxed)
+    let returned = crate::stage::replay::network::returning()
+        && crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT) == Some(0);
+    if !(AUTO_MENU.load(Ordering::Relaxed) || returned)
         || crate::observe::word(&LocalMemory, base + layout::MODE) != Some(2)
     {
         return None;
@@ -1065,6 +1067,12 @@ unsafe extern "C" fn poll_devices() -> i32 {
         }
         // Neutral during load, except for the winner's movement before reset.
         let motion = crate::stage::replay::network::victory(base, settings);
+        if let Some((tick, winner)) = crate::stage::replay::network::return_poll() {
+            if let Err(reason) = selection::return_to_menu(base, tick, winner) {
+                crate::stage::replay::end(Err(reason));
+            }
+            return result;
+        }
         #[cfg(feature = "trial-replay")]
         if let Some((tick, mode)) = crate::stage::replay::network::post_match_poll() {
             selection::post_match(base, tick, mode);

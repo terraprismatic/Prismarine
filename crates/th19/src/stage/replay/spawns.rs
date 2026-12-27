@@ -51,6 +51,24 @@ struct Tape {
 
 thread_local! {static TAPE:RefCell<Tape>=RefCell::default();}
 
+// Detached storage belongs to the process, not a particular stage. Keep its
+// registration and reconstruction images; never infer a free from a menu.
+pub(super) fn match_boundary() -> Result<(usize, usize)> {
+    TAPE.with_borrow(|t| {
+        if t.predicting
+            || t.pending.is_some()
+            || t.fresh.is_some()
+            || t.recycle
+            || !t.created.is_empty()
+            || !t.speculative.is_empty()
+            || !t.skipped.is_empty()
+        {
+            return Err("active spawn transaction at match boundary");
+        }
+        Ok((t.discarded.len(), t.discarded_bytes))
+    })
+}
+
 pub(super) fn start_fresh(serial: u64, recycle: bool) -> Result<()> {
     TAPE.with_borrow_mut(|t| {
         if t.predicting || t.fresh.is_some() || t.pending.is_some() {

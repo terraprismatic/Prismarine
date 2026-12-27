@@ -60,10 +60,12 @@ impl Round {
     }
 }
 
+pub(crate) const UPDATE_TASK_LIMIT: usize = 96;
+
 pub fn update_tasks(memory: &impl GameMemory, app: usize) -> Option<Vec<(u32, usize, usize)>> {
     let mut node = word(memory, app + layout::UPDATE_LIST)? as usize;
     let mut result = Vec::new();
-    while node != 0 && result.len() < 96 {
+    while node != 0 && result.len() < UPDATE_TASK_LIMIT {
         let mut link = [0; 8];
         let read = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         if !memory.read(node, &mut link) {

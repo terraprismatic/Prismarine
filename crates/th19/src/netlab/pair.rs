@@ -19,6 +19,20 @@ pub(crate) struct Wire(TcpStream);
 
 impl Wire {
     pub fn connect(listener: Option<TcpListener>, port: u16, token: u128) -> Result<Self> {
+        Self::handshake(listener, port, token, false).map(|(wire, _)| wire)
+    }
+
+    #[cfg(all(windows, target_arch = "x86", feature = "offline-lab"))]
+    pub(crate) fn trial(port: u16, token: u128, human: bool) -> Result<(Self, bool)> {
+        Self::handshake(None, port, token, human)
+    }
+
+    fn handshake(
+        listener: Option<TcpListener>,
+        port: u16,
+        token: u128,
+        allow_rematch: bool,
+    ) -> Result<(Self, bool)> {
         let host = listener.is_some();
         let stream = if let Some(listener) = listener {
             listener
@@ -52,13 +66,15 @@ impl Wire {
         if !host {
             wire.send(&hello)?;
         }
-        if wire.receive::<(u32, u128)>()? != hello {
+        let reply = wire.receive::<(u32, u128)>()?;
+        let rematch = allow_rematch && reply == (4, token);
+        if reply != hello && !rematch {
             return Err("wrong local session");
         }
         if host {
             wire.send(&hello)?;
         }
-        Ok(wire)
+        Ok((wire, rematch))
     }
 
     fn exchange<T: Serialize + serde::de::DeserializeOwned>(&mut self, value: &T) -> Result<T> {

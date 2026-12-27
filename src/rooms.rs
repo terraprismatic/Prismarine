@@ -459,7 +459,8 @@ async fn connect_peer(
                     let queue = sender.clone();
                     let accept_input = active.load(Ordering::Acquire);
                     Box::pin(async move {
-                        if accept_input && message.data.len() <= MAX_INPUT_PACKET + 1 {
+                        if accept_input && message.data.len() <= MAX_INPUT_PACKET + size_of::<u64>()
+                        {
                             let _ = queue.try_send(message.data.to_vec());
                         }
                     })
@@ -814,26 +815,27 @@ impl Drop for RoomSocket {
 }
 
 impl RoomSocket {
+    #[cfg(test)]
+    pub(crate) fn queued_packets(&self) -> usize {
+        self.receive.len()
+    }
+
     // The gameplay channel is unordered. A delayed datagram from the
     // previous round must never reach the next GGRS synchronization.
-    pub(crate) fn send_tagged(&mut self, message: &Message, address: &usize, round: Option<u8>) {
+    pub(crate) fn send_tagged(&mut self, message: &Message, address: &usize, tag: &[u8]) {
         if *address == self.remote
             && let Ok(mut packet) = packet_codec().serialize(message)
         {
-            if let Some(id) = round {
-                packet.insert(0, id);
-            }
+            packet.splice(..0, tag.iter().copied());
             let _ = self.send.try_send(packet);
         }
     }
 
-    pub(crate) fn receive_tagged(&mut self, round: Option<u8>) -> Vec<(usize, Message)> {
+    pub(crate) fn receive_tagged(&mut self, tag: &[u8]) -> Vec<(usize, Message)> {
         let mut messages = Vec::new();
         while let Ok(packet) = self.receive.try_recv() {
-            let data = match round {
-                Some(id) if packet.first() == Some(&id) => &packet[1..],
-                Some(_) => continue,
-                None => &packet[..],
+            let Some(data) = packet.strip_prefix(tag) else {
+                continue;
             };
             if data.len() <= MAX_INPUT_PACKET
                 && let Ok(message) = packet_codec().deserialize(data)
@@ -847,10 +849,10 @@ impl RoomSocket {
 
 impl NonBlockingSocket<usize> for RoomSocket {
     fn send_to(&mut self, message: &Message, address: &usize) {
-        self.send_tagged(message, address, None);
+        self.send_tagged(message, address, &[]);
     }
     fn receive_all_messages(&mut self) -> Vec<(usize, Message)> {
-        self.receive_tagged(None)
+        self.receive_tagged(&[])
     }
 }
 

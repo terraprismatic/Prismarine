@@ -14,6 +14,8 @@ struct Menu {
     held: [u8; 2],
     focus_tap: [bool; 2],
     done: bool,
+    returned: bool,
+    leave: bool,
 }
 
 pub(super) fn card_initialized(side: usize) {
@@ -150,6 +152,10 @@ fn scripted(tick: usize, state: Selection, settings: Settings) -> u8 {
 // Some two-player keyboard layouts route arrows outside the P1 block.
 // Offer the stock navigation keys only while this game owns focus.
 pub(super) fn navigation_keys() -> u8 {
+    focused_keys(&[(0x10, 8), (0x25, 64), (0x26, 16), (0x27, 128), (0x28, 32)])
+}
+
+fn focused_keys(keys: &[(i32, u8)]) -> u8 {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> usize;
@@ -157,22 +163,19 @@ pub(super) fn navigation_keys() -> u8 {
         fn GetAsyncKeyState(key: i32) -> i16;
     }
     let mut pid = 0;
-    // SAFETY: The process ID output is writable and the five VK codes
-    // below are fixed. No text input or gameplay keys are queried.
+    // SAFETY: The process ID output is writable. Callers supply fixed VK codes.
     unsafe {
         GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
         if pid != std::process::id() {
             return 0;
         }
-        [(0x10, 8), (0x25, 64), (0x26, 16), (0x27, 128), (0x28, 32)]
-            .into_iter()
-            .fold(0, |mask, (vk, bit)| {
-                if GetAsyncKeyState(vk) < 0 {
-                    mask | bit
-                } else {
-                    mask
-                }
-            })
+        keys.iter().copied().fold(0, |mask, (vk, bit)| {
+            if GetAsyncKeyState(vk) < 0 {
+                mask | bit
+            } else {
+                mask
+            }
+        })
     }
 }
 
@@ -198,12 +201,77 @@ pub(super) fn inject(base: usize, pair: [u8; 2]) -> Result<()> {
     Ok(())
 }
 
+fn dialogue_pulse(tick: u32, flags: Option<u32>, message: Option<u32>) -> bool {
+    (420..900).contains(&tick)
+        && tick.is_multiple_of(30)
+        && flags.is_some_and(|f| f & 0x880000 == 0x880000)
+        && message.is_some_and(|p| p != 0)
+}
+
+fn result_message(base: usize) -> Option<u32> {
+    crate::observe::word(&LocalMemory, base + 0x1d1a50)
+        .filter(|p| *p != 0)
+        .and_then(|owner| crate::observe::word(&LocalMemory, (owner as usize).checked_add(0x310)?))
+        .filter(|p| *p != 0)
+}
+
+pub(super) fn return_to_menu(base: usize, tick: u32, winner: usize) -> Result<()> {
+    if tick == 0 {
+        MENU.set(Menu {
+            returned: true,
+            ..Menu::default()
+        });
+        hud::overlay(vec![
+            "Returning to character select   F10: end session".into(),
+        ]);
+    }
+    if focused_keys(&[(0x79, 1)]) != 0 {
+        MENU.with_borrow_mut(|m| m.leave = true);
+        hud::overlay(vec!["Ending session after victory".into()]);
+    }
+    let root = crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT);
+    let menu = menu_state(&LocalMemory, base);
+    let mut inputs = [0; 2];
+    if root == Some(0)
+        && matches!(menu, Some((11, _, 19 | 999, 2, 0, 0, 0)))
+        && network::stage_gone(base)
+        && let Ok(state) = read_state(base, [0; 2])
+    {
+        report(json!({"event":"returned_selection","tick":tick,"menu":menu,"state":state}));
+        network::rematch(
+            base,
+            TRACKED.get().ok_or("missing allocation registry")?,
+            MENU.with_borrow(|m| m.leave),
+        )?;
+        // The return path can reuse existing selectors instead of calling
+        // their constructors. Both cursors have just been read and validated.
+        MENU.with_borrow_mut(|m| m.initialized = [true; 2]);
+        hud::overlay(Vec::new());
+        AUTO_MENU.store(true, Ordering::Relaxed);
+    } else if tick >= 900 {
+        report(
+            json!({"event":"rematch_timeout","menu":menu,"root":root,"stage_gone":network::stage_gone(base)}),
+        );
+        return Err("character select did not return after match point");
+    } else if menu.is_none()
+        && let Some(root) = root.filter(|p| *p != 0)
+    {
+        let flags = (root as usize)
+            .checked_add(layout::ROUND_FLAGS)
+            .and_then(|a| crate::observe::word(&LocalMemory, a));
+        if dialogue_pulse(tick, flags, result_message(base)) {
+            inputs[winner] = 1;
+        }
+    }
+    inject(base, inputs)
+}
+
 // Observe the native result path without accepting a default menu choice.
 // Stay inside the launcher's 30-second archive grace period at normal speed.
 #[cfg(feature = "trial-replay")]
 pub(super) fn post_match(base: usize, tick: u32, mode: network::ResultProbe) {
-    use network::ResultProbe;
     use crate::stage::replay::end;
+    use network::ResultProbe;
     let menu = menu_state(&LocalMemory, base);
     let root = crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT);
     let selection = match (root, menu) {
@@ -215,23 +283,19 @@ pub(super) fn post_match(base: usize, tick: u32, mode: network::ResultProbe) {
         crate::observe::word(&LocalMemory, ptr + offset)
     };
     let flags = read(layout::ROUND_FLAGS);
-    let message = root.filter(|p| *p != 0)
-        .and_then(|_| crate::observe::word(&LocalMemory, base + 0x1d1a50))
-        .filter(|p| *p != 0)
-        .and_then(|owner| crate::observe::word(&LocalMemory, (owner as usize).checked_add(0x310)?))
-        .filter(|p| *p != 0);
+    let message = root.filter(|p| *p != 0).and_then(|_| result_message(base));
     let mut inputs = [0; 2];
     if menu.is_none() && flags.is_some_and(|f| f & 0x880000 == 0x880000) {
         match mode {
             ResultProbe::Confirm if tick == 420 => inputs[0] = 1,
-            ResultProbe::Dialogue(side) if message.is_some() && (420..900).contains(&tick)
-                && tick.is_multiple_of(30) => inputs[side] = 1,
+            ResultProbe::Dialogue(side) if dialogue_pulse(tick, flags, message) => inputs[side] = 1,
             _ => (),
         }
     }
     // The return path can leave menu +34 at 999 instead of the startup 19.
     // Test actual cursor movement without confirming either pick.
-    if tick == 720 && matches!(mode, ResultProbe::Dialogue(_))
+    if tick == 720
+        && matches!(mode, ResultProbe::Dialogue(_))
         && let Some(state) = selection
         && let Some((direction, _)) = directions(state.picks[0].character).next()
     {
@@ -239,10 +303,13 @@ pub(super) fn post_match(base: usize, tick: u32, mode: network::ResultProbe) {
     }
     if tick.is_multiple_of(30) {
         let script = message.and_then(|p| crate::observe::word(&LocalMemory, p as usize));
-        let timer = message.and_then(|p| crate::observe::word(&LocalMemory, (p as usize).checked_add(4)?));
-        report(json!({"event":"post_match_poll","tick":tick,"menu":menu,"root":root,
+        let timer =
+            message.and_then(|p| crate::observe::word(&LocalMemory, (p as usize).checked_add(4)?));
+        report(
+            json!({"event":"post_match_poll","tick":tick,"menu":menu,"root":root,
             "frame":read(layout::ROUND_FRAME),"flags":flags,"inputs":inputs,"script":script,"timer":timer,
-            "selection":selection}));
+            "selection":selection}),
+        );
     }
     if tick >= 900 {
         end(Ok(()));
@@ -252,13 +319,20 @@ pub(super) fn post_match(base: usize, tick: u32, mode: network::ResultProbe) {
     }
 }
 
+fn valid_count(count: u32, returned: bool) -> bool {
+    count == 19 || (returned && count == 999)
+}
+
 pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
     MENU.with_borrow_mut(|menu| {
         if menu.done {
             inject(base, [0; 2])?;
             return Ok(true);
         }
-        let Some((11, _, 19, 2, 0, a, b)) = menu_state(&LocalMemory, base) else {
+        let Some((11, _, count, 2, 0, a, b)) = menu_state(&LocalMemory, base) else {
+            if menu.returned {
+                return Err("lost returned character selection");
+            }
             if menu.tick > 0 {
                 return Err("left character select before agreement");
             }
@@ -266,14 +340,24 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
             inject(base, [0; 2])?;
             return Ok(false);
         };
+        if !valid_count(count, menu.returned) {
+            if menu.returned || menu.tick > 0 {
+                return Err("unexpected character select count");
+            }
+            inject(base, [0; 2])?;
+            return Ok(false);
+        }
         if menu.initialized != [true; 2] {
             inject(base, [0; 2])?;
             return Ok(true);
         }
-        if menu.tick == 0 {
+        if menu.tick == 0 && !menu.returned {
             network::trial_cards(base, Pick::DEFAULTS);
         }
         let state = read_state(base, [a, b])?;
+        if menu.tick == 0 && menu.returned {
+            network::trial_cards(base, state.picks);
+        }
         if !settings.human && menu.tick == 100 && state.ready != [false; 2] {
             return Err("unable to undo scripted selection");
         }
@@ -331,6 +415,19 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rematch_only_advances_active_dialogue_and_accepts_returned_counts() {
+        assert!(valid_count(19, false) && valid_count(19, true));
+        assert!(!valid_count(999, false) && valid_count(999, true));
+        assert!(!valid_count(20, true));
+        assert!(dialogue_pulse(420, Some(0x880000), Some(1)));
+        for tick in [390, 421, 900] {
+            assert!(!dialogue_pulse(tick, Some(0x880000), Some(1)));
+        }
+        assert!(!dialogue_pulse(450, Some(0x880000), None));
+        assert!(!dialogue_pulse(450, Some(0x800000), Some(1)));
+    }
 
     #[test]
     fn either_player_can_reach_every_fighter_without_entering_slot_19() {

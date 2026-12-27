@@ -275,7 +275,7 @@ pub(crate) fn observe(
         }
         if network::between_rounds() {
             crate::native::discard_retired(registry);
-            #[cfg(feature = "trial-replay")]
+            // A completed match returns through dialogue, not a round reset.
             if run.score.complete() {
                 return;
             }

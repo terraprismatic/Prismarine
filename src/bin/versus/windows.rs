@@ -344,7 +344,7 @@ fn pack_log(
         }
         if matches!(
             event.as_str(),
-            "network_start" | "match_complete" | "replay_end" | "desync" | "victory_input"
+            "network_start" | "match_begin" | "match_complete" | "replay_end" | "desync" | "victory_input"
         ) {
             writeln!(replay, "{row}")?;
         }
@@ -566,7 +566,7 @@ impl Session {
         );
         println!("{line}");
         // Keep the pacing counters in session.txt, not the launcher status bar.
-        if (line.starts_with("Frame ") || line.starts_with("Guest  Frame "))
+        if (line.starts_with("Frame ") || line.contains("  Frame "))
             && let Some(at) = line.find("   ahead=")
         {
             line.truncate(at);

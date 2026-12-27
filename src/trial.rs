@@ -1,4 +1,4 @@
-//! One WebRTC room per match. The room's unordered input channel
+//! One WebRTC room per trial session. The room's unordered input channel
 //! drives GGRS. The ordered channel carries setup, menus, confirmed
 //! hashes and the winner's movement after the score is locked.
 //! A separate authenticated loopback stream serves the local Steam adapter.
@@ -41,6 +41,8 @@ enum Note {
         seat: u8,
         ticks: usize,
         human: bool,
+        #[serde(default)]
+        rematch: bool,
     },
     Select(usize, Selection, u8),
     Selected(usize, [Pick; 2]),
@@ -57,7 +59,16 @@ enum Note {
     Ack(usize, Score),
     Victory(u8, u8),
     Finished(Score, Vec<u8>),
+    Rematch(RematchVote),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RematchVote {
+    Ready(u32, Score),
+    Stop,
+    Reject,
+}
+
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -80,6 +91,7 @@ impl std::fmt::Display for Outcome {
 
 pub struct Trial {
     strict: bool,
+    pub rematch: bool,
     pub host_ping_us: u64,
     pub auto: bool,
     pub picks: [Pick; 2],
@@ -102,6 +114,30 @@ impl Trial {
         human: bool,
         pick: Pick,
     ) -> Result<Self> {
+        let rematch = human
+            && ticks == ROUND_LIMIT
+            && std::env::var("PRISMARINE_REMATCH").as_deref() == Ok("1");
+        Self::prepare_mode(
+            room,
+            role,
+            adapter,
+            requested,
+            ticks,
+            (human, rematch),
+            pick,
+        )
+        .await
+    }
+
+    async fn prepare_mode(
+        room: &mut ConnectedRoom,
+        role: Role,
+        adapter: Digest,
+        requested: Option<u8>,
+        ticks: usize,
+        (human, rematch): (bool, bool),
+        pick: Pick,
+    ) -> Result<Self> {
         room.compatibility.clone()?;
         if room.rules != Rules::default() || !matches!(ticks, TEST_TICKS | ROUND_LIMIT) {
             return Err("Unexpected private trial rules or duration".into());
@@ -112,7 +148,8 @@ impl Trial {
         let ping_us = room.ping.as_micros().try_into()?;
         let proposal = requested.unwrap_or_else(|| recommended_delay(room.ping));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let strict = !human || ticks != ROUND_LIMIT || std::env::var_os("PRISMARINE_STRICT").is_some();
+        let strict =
+            !human || ticks != ROUND_LIMIT || std::env::var_os("PRISMARINE_STRICT").is_some();
         let remote = exchange(
             room,
             Note::Setup {
@@ -127,6 +164,7 @@ impl Trial {
                 seat,
                 ticks,
                 human,
+                rematch,
             },
         )
         .await?;
@@ -142,6 +180,7 @@ impl Trial {
             seat: other,
             ticks: limit,
             human: live,
+            rematch: peer_rematch,
         } = remote
         else {
             return Err("Expected trial handshake".into());
@@ -158,10 +197,16 @@ impl Trial {
         {
             return Err("Different trial builds, modes or seats".into());
         }
+        if rematch != peer_rematch {
+            return Err(
+                "Different rematch opt-in; both players must enable PRISMARINE_REMATCH=1".into(),
+            );
+        }
         // Host owns the delay, both games verify it again in the initial digest.
         let delay = if role == Role::Host { proposal } else { delay };
         Ok(Self {
             strict: strict || peer_strict,
+            rematch,
             auto: if role == Role::Host {
                 requested.is_none()
             } else {
@@ -220,48 +265,80 @@ impl Trial {
         if hello != (3, self.token) {
             return Err("Wrong game token".into());
         }
-        send(&mut stream, &hello).await?;
-        status(
-            "Choose in TH19. Arrows for character, focus + left/right for card, shot to confirm."
-                .into(),
-        );
-        let picks = self.select(room, &mut stream).await?;
-        let [a, b] = picks.map(|p| {
-            format!(
-                "{} card {}",
-                Pick::CHARACTERS[p.character as usize],
-                p.card + 1
-            )
-        });
-        status(format!("{a} vs {b}"));
+        send(
+            &mut stream,
+            &(if self.rematch { 4u32 } else { 3 }, self.token),
+        )
+        .await?;
         let socket = Arc::new(Mutex::new(
             room.take_game_socket()
                 .ok_or("Missing WebRTC input channel")?,
         ));
         let mut total = Outcome::default();
-        let mut score = Score::default();
+        let mut match_number = 1u32;
         loop {
-            let n = score.round();
-            let (matched, winner, mismatches) = self
-                .run_round(room, &mut stream, socket.clone(), score, &mut status)
-                .await?;
-            total.compared += matched;
-            total.mismatches += mismatches;
-            let Some(winner) = winner else {
-                return Ok(total);
+            let mut log = |line| {
+                if self.rematch {
+                    status(format!("Match {match_number}   {line}"));
+                } else {
+                    status(line);
+                }
             };
-            score.award(winner)?;
-            status(format!(
-                "Round {n}   {mismatches} mismatches   P{} wins   Score {}-{}",
-                winner + 1,
-                score.0[0],
-                score.0[1]
-            ));
-            self.victory(room, &mut stream, winner, score).await?;
-            if score.complete() {
+            log("Choose in TH19. Arrows for character, focus + left/right for card, shot to confirm.".into());
+            let picks = self.select(room, &mut stream).await?;
+            let [a, b] = picks.map(|p| {
+                format!(
+                    "{} card {}",
+                    Pick::CHARACTERS[p.character as usize],
+                    p.card + 1
+                )
+            });
+            log(format!("{a} vs {b}"));
+            let mut score = Score::default();
+            let prior_mismatches = total.mismatches;
+            loop {
+                let n = score.round();
+                let tag = RoundTag::new(self.rematch, match_number, n);
+                let (matched, winner, mismatches) = self
+                    .run_round(room, &mut stream, socket.clone(), (score, tag), &mut log)
+                    .await?;
+                total.compared += matched;
+                total.mismatches += mismatches;
+                let Some(winner) = winner else {
+                    return Ok(total);
+                };
+                score.award(winner)?;
+                log(format!(
+                    "Round {n}   {mismatches} mismatches   P{} wins   Score {}-{}",
+                    winner + 1,
+                    score.0[0],
+                    score.0[1]
+                ));
+                self.victory(room, &mut stream, winner, score).await?;
+                if score.complete() {
+                    break;
+                }
+                log(format!("Waiting for round {}", score.round()));
+            }
+            if !self.rematch {
                 return Ok(total);
             }
-            status(format!("Waiting for round {}", score.round()));
+            log("Returning to character select. Press F10 in TH19 to end the session.".into());
+            let next = match_number
+                .checked_add(1)
+                .ok_or("Match number exhausted")?;
+            if !agree_rematch(
+                room,
+                &mut stream,
+                next,
+                score,
+                total.mismatches == prior_mismatches,
+            )
+            .await?
+            {
+                return Ok(total);
+            }
+            match_number = next;
         }
     }
 
@@ -376,7 +453,7 @@ impl Trial {
         room: &mut ConnectedRoom,
         stream: &mut TcpStream,
         socket: Arc<Mutex<crate::rooms::RoomSocket>>,
-        score: Score,
+        (score, tag): (Score, RoundTag),
         status: &mut impl FnMut(String),
     ) -> Result<(usize, Option<u8>, usize)> {
         let playback = !self.human
@@ -416,7 +493,7 @@ impl Trial {
             self.delay,
             InputSocket {
                 socket,
-                round: score.round(),
+                tag,
                 simulate,
                 pending: VecDeque::new(),
             },
@@ -668,11 +745,34 @@ impl std::fmt::Display for PacingWindow {
     }
 }
 
+enum RoundTag {
+    Single([u8; 1]),
+    Persistent([u8; 8]),
+}
+
+impl RoundTag {
+    fn new(rematch: bool, match_number: u32, round: u8) -> Self {
+        if rematch {
+            // Widen before shifting so even the last u32 match cannot alias an earlier round.
+            Self::Persistent(((u64::from(match_number) << 8) | u64::from(round)).to_le_bytes())
+        } else {
+            Self::Single([round])
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Single(tag) => tag,
+            Self::Persistent(tag) => tag,
+        }
+    }
+}
+
 // The two-game smoke test uses real WebRTC, with 75 ms of additional
 // one-way latency on input packets only. Player sessions have no added delay.
 struct InputSocket {
     socket: Arc<Mutex<crate::rooms::RoomSocket>>,
-    round: u8,
+    tag: RoundTag,
     simulate: bool,
     pending: VecDeque<(Instant, (usize, ggrs::Message))>,
 }
@@ -681,10 +781,14 @@ impl ggrs::NonBlockingSocket<usize> for InputSocket {
         self.socket
             .lock()
             .unwrap()
-            .send_tagged(packet, addr, Some(self.round));
+            .send_tagged(packet, addr, self.tag.as_bytes());
     }
     fn receive_all_messages(&mut self) -> Vec<(usize, ggrs::Message)> {
-        let messages = self.socket.lock().unwrap().receive_tagged(Some(self.round));
+        let messages = self
+            .socket
+            .lock()
+            .unwrap()
+            .receive_tagged(self.tag.as_bytes());
         if !self.simulate {
             return messages;
         }
@@ -783,6 +887,51 @@ impl Ledger {
     }
 }
 
+async fn agree_rematch(
+    room: &mut ConnectedRoom,
+    stream: &mut TcpStream,
+    next: u32,
+    score: Score,
+    clean: bool,
+) -> Result<bool> {
+    let vote: Result<RematchVote> = async {
+        if !clean {
+            return Err("Cannot rematch after a desync".into());
+        }
+        // Dialogue runs at native render speed, which can fall well below 60 Hz.
+        match read_with_timeout::<Request>(stream, Duration::from_secs(45)).await? {
+            Request::Leave(completed) if completed == score => Ok(RematchVote::Stop),
+            Request::Rematch(n, completed) if n == next && completed == score => {
+                Ok(RematchVote::Ready(next, score))
+            }
+            _ => Err("Invalid native rematch number or score".into()),
+        }
+    }
+    .await;
+    // Always send a rejection, including on local read failure, so a waiting
+    // peer cannot mistake it for readiness or advance without us.
+    let peer = exchange(
+        room,
+        Note::Rematch(vote.as_ref().copied().unwrap_or(RematchVote::Reject)),
+    )
+    .await;
+    let local = vote?;
+    match (local, peer?) {
+        (RematchVote::Ready(n, score), Note::Rematch(RematchVote::Ready(other, result)))
+            if n == other && score == result =>
+        {
+            send(stream, &next).await?;
+            Ok(true)
+        }
+        (RematchVote::Stop, Note::Rematch(RematchVote::Stop | RematchVote::Ready(..)))
+        | (RematchVote::Ready(..), Note::Rematch(RematchVote::Stop)) => {
+            send(stream, &0u32).await?;
+            Ok(false)
+        }
+        _ => Err("Peer rejected rematch or reported a different match number or score".into()),
+    }
+}
+
 async fn exchange(room: &mut ConnectedRoom, note: Note) -> Result<Note> {
     timeout(SETUP, async {
         room.send_trial(&note).await?;
@@ -798,7 +947,14 @@ async fn exchange(room: &mut ConnectedRoom, note: Note) -> Result<Note> {
 }
 
 pub async fn read<T: DeserializeOwned>(stream: &mut TcpStream) -> Result<T> {
-    timeout(SETUP, async {
+    read_with_timeout(stream, SETUP).await
+}
+
+async fn read_with_timeout<T: DeserializeOwned>(
+    stream: &mut TcpStream,
+    limit: Duration,
+) -> Result<T> {
+    timeout(limit, async {
         let len = stream.read_u16_le().await? as usize;
         if !(1..=LIMIT).contains(&len) {
             return Err("Invalid local packet length".into());
@@ -840,11 +996,17 @@ mod tests {
             seen: 3,
             accepted: 1,
         });
-        assert_eq!(summary.to_string(), "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3");
+        assert_eq!(
+            summary.to_string(),
+            "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3"
+        );
 
         window.record_advance(2, 0, 0, 0);
         let summary = window.take(WaitRecommendations::default());
-        assert_eq!(summary.to_string(), "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0");
+        assert_eq!(
+            summary.to_string(),
+            "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0"
+        );
     }
 
     fn sample(n: u8) -> WorldCheck {
@@ -959,34 +1121,62 @@ mod integration {
     use super::*;
     use crate::compatibility::{Fingerprint, Manifest, PROTOCOL_REVISION, SIMULATION_REVISION};
     use prismarine_th19::bridge::Decision;
-    async fn client(trial: &Trial, seat: usize) -> Result<()> {
+    async fn client(trial: &Trial, seat: usize, inject: bool) -> Result<()> {
         let mut stream = TcpStream::connect(trial.listener.local_addr()?).await?;
         stream.set_nodelay(true)?;
         let hello = (3u32, trial.token);
         send(&mut stream, &hello).await?;
-        assert_eq!(read::<(u32, u128)>(&mut stream).await?, hello);
+        assert_eq!(
+            read::<(u32, u128)>(&mut stream).await?,
+            (if trial.rematch { 4 } else { 3 }, trial.token)
+        );
+        client_select(&mut stream, seat, trial.picks).await?;
+        if trial.ticks == TEST_TICKS {
+            return simulate_round(&mut stream, trial, seat, 5, None, inject).await;
+        }
+        for (seed, winner) in [(11, 0), (21, 1), (31, 1)] {
+            simulate_round(&mut stream, trial, seat, seed, Some(winner), inject).await?;
+        }
+        if trial.rematch {
+            if inject {
+                assert_eq!(timeout(SETUP, stream.read(&mut [0])).await??, 0);
+                return Ok(());
+            }
+            send(&mut stream, &Request::Rematch(2, Score([1, 2]))).await?;
+            assert_eq!(read::<u32>(&mut stream).await?, 2);
+            client_select(&mut stream, seat, [trial.picks[1], trial.picks[0]]).await?;
+            for seed in [41, 51] {
+                simulate_round(&mut stream, trial, seat, seed, Some(0), false).await?;
+            }
+            let score = Score([2, 0]);
+            let request = if seat == 0 {
+                Request::Leave(score)
+            } else {
+                Request::Rematch(3, score)
+            };
+            send(&mut stream, &request).await?;
+            assert_eq!(read::<u32>(&mut stream).await?, 0);
+        }
+        Ok(())
+    }
+
+    async fn client_select(stream: &mut TcpStream, seat: usize, picks: [Pick; 2]) -> Result<()> {
         let state = Selection {
-            picks: trial.picks,
+            picks,
             ready: [false; 2],
         };
         let mut seen = false;
         for _ in 0..24 {
-            send(&mut stream, &Request::Select(state, [128, 64][seat])).await?;
-            let pair: [u8; 2] = read(&mut stream).await?;
+            send(stream, &Request::Select(state, [128, 64][seat])).await?;
+            let pair: [u8; 2] = read(stream).await?;
             if pair != [0, 0] {
                 assert_eq!(pair, [128, 64]);
                 seen = true;
             }
         }
         assert!(seen);
-        send(&mut stream, &Request::Selected(state.picks)).await?;
-        assert_eq!(read::<[Pick; 2]>(&mut stream).await?, state.picks);
-        if trial.ticks == TEST_TICKS {
-            return simulate_round(&mut stream, trial, seat, 5, None).await;
-        }
-        for (seed, winner) in [(11, 0), (21, 1), (31, 1)] {
-            simulate_round(&mut stream, trial, seat, seed, Some(winner)).await?;
-        }
+        send(stream, &Request::Selected(state.picks)).await?;
+        assert_eq!(read::<[Pick; 2]>(stream).await?, state.picks);
         Ok(())
     }
 
@@ -996,6 +1186,7 @@ mod integration {
         seat: usize,
         seed: u32,
         winner: Option<u8>,
+        inject: bool,
     ) -> Result<()> {
         send(stream, &Request::Seed([seed + seat as u32; 4])).await?;
         assert_eq!(read::<[u32; 4]>(stream).await?, [seed; 4]);
@@ -1056,7 +1247,7 @@ mod integration {
                 };
                 assert_eq!(history[checked], want);
                 hashes.push(WorldCheck {
-                    digest: [if !trial.strict && seat == 1 && checked == 10 {
+                    digest: [if inject && seat == 1 && checked == 10 {
                         255
                     } else {
                         checked as u8
@@ -1087,8 +1278,10 @@ mod integration {
         } else {
             assert!(count >= 301);
         }
-        assert_eq!(warned, !trial.strict);
-        assert!(corrections > 0);
+        assert_eq!(warned, inject);
+        if !trial.human {
+            assert!(corrections > 0);
+        }
         Ok(())
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1105,6 +1298,159 @@ mod integration {
     async fn temporary_desync_does_not_interrupt_rounds() -> Result<()> {
         simulate_match(ROUND_LIMIT, true).await
     }
+    async fn prepare_persistent_pair(
+        host: &mut ConnectedRoom,
+        guest: &mut ConnectedRoom,
+        opt_in: [bool; 2],
+    ) -> (Result<Trial>, Result<Trial>) {
+        tokio::join!(
+            Trial::prepare_mode(
+                host,
+                Role::Host,
+                [3; 32],
+                Some(1),
+                ROUND_LIMIT,
+                (true, opt_in[0]),
+                Pick::DEFAULTS[0]
+            ),
+            Trial::prepare_mode(
+                guest,
+                Role::Guest,
+                [3; 32],
+                None,
+                ROUND_LIMIT,
+                (true, opt_in[1]),
+                Pick::DEFAULTS[1]
+            ),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rematch_setup_requires_mutual_opt_in() -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
+        let (left, right) = prepare_persistent_pair(&mut a, &mut b, [true, false]).await;
+        for side in [left, right] {
+            assert!(
+                side.err()
+                    .expect("setup must fail")
+                    .to_string()
+                    .contains("Different rematch opt-in")
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rematch_two_full_matches_on_one_connection() -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
+        let (host, guest) = prepare_persistent_pair(&mut a, &mut b, [true; 2]).await;
+        let (host, guest) = (host?, guest?);
+        assert!(host.rematch && guest.rematch);
+        let mut progress = Vec::new();
+        let (left, right, _, _) = tokio::try_join!(
+            host.run(&mut a, |line| progress.push(line)),
+            guest.run(&mut b, |_| {}),
+            client(&host, 0, false),
+            client(&guest, 1, false),
+        )?;
+        assert_eq!(left, right);
+        assert_eq!(
+            left,
+            Outcome {
+                compared: 300,
+                mismatches: 0
+            }
+        );
+        assert!(progress.iter().any(|line| line.starts_with("Match 2   Round 1   ") && line.ends_with("Score 1-0")));
+        a.close().await;
+        b.close().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rematch_refuses_recovered_desync() -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
+        let (host, guest) = prepare_persistent_pair(&mut a, &mut b, [true; 2]).await;
+        let (mut host, mut guest) = (host?, guest?);
+        host.strict = false;
+        guest.strict = false;
+        let (left, right, c1, c2) = tokio::join!(
+            host.run(&mut a, |_| {}),
+            guest.run(&mut b, |_| {}),
+            client(&host, 0, true),
+            client(&guest, 1, true),
+        );
+        c1?;
+        c2?;
+        for side in [left, right] {
+            assert_eq!(
+                side.unwrap_err().to_string(),
+                "Cannot rematch after a desync"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rematch_rejects_wrong_native_score_on_both_sides() -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (mut host_native, (mut host_bridge, _)) =
+            tokio::try_join!(TcpStream::connect(addr), listener.accept())?;
+        let (mut guest_native, (mut guest_bridge, _)) =
+            tokio::try_join!(TcpStream::connect(addr), listener.accept())?;
+        let score = Score([1, 2]);
+        send(&mut host_native, &Request::Rematch(2, score)).await?;
+        send(&mut guest_native, &Request::Rematch(2, Score([2, 1]))).await?;
+        let (host, guest) = tokio::join!(
+            agree_rematch(&mut a, &mut host_bridge, 2, score, true),
+            agree_rematch(&mut b, &mut guest_bridge, 2, score, true),
+        );
+        assert!(
+            host.unwrap_err()
+                .to_string()
+                .contains("Peer rejected rematch")
+        );
+        assert_eq!(
+            guest.unwrap_err().to_string(),
+            "Invalid native rematch number or score"
+        );
+        drop((host_bridge, guest_bridge));
+        for mut native in [host_native, guest_native] {
+            assert_eq!(timeout(SETUP, native.read(&mut [0])).await??, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rematch_ignores_stale_webrtc_packets_from_same_round_number() -> Result<()> {
+        let (mut a, mut b) = local_rooms(&manifest()?).await?;
+        let mut sender = a.take_game_socket().ok_or("Missing sender")?;
+        let mut receiver = b.take_game_socket().ok_or("Missing receiver")?;
+        let sync = |magic| {
+            serde_json::from_value::<ggrs::Message>(serde_json::json!({
+                "header": {"magic": magic}, "body": {"SyncRequest": {"random_request": 42}}
+            }))
+        };
+        let first = RoundTag::new(true, 1, 1);
+        let second = RoundTag::new(true, 2, 1);
+        let current = sync(2)?;
+        sender.send_tagged(&sync(1)?, &1, first.as_bytes());
+        sender.send_tagged(&current, &1, second.as_bytes());
+        // Verify both datagrams actually arrived before testing the filter.
+        timeout(SETUP, async {
+            while receiver.queued_packets() < 2 {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await?;
+        let received = receiver.receive_tagged(second.as_bytes());
+        assert_eq!(received.len(), 1);
+        assert_eq!(received, vec![(0, current)]);
+        Ok(())
+    }
+
     fn manifest() -> Result<Manifest> {
         Ok(Manifest {
             protocol: PROTOCOL_REVISION,
@@ -1123,8 +1469,24 @@ mod integration {
     async fn victory_mismatch_withholds_final_mask() -> Result<()> {
         let (mut host, mut peer) = local_rooms(&manifest()?).await?;
         let (trial, _) = tokio::try_join!(
-            Trial::prepare(&mut host, Role::Host, [3; 32], Some(1), ROUND_LIMIT, false, Pick::DEFAULTS[0]),
-            Trial::prepare(&mut peer, Role::Guest, [3; 32], None, ROUND_LIMIT, false, Pick::DEFAULTS[1]),
+            Trial::prepare(
+                &mut host,
+                Role::Host,
+                [3; 32],
+                Some(1),
+                ROUND_LIMIT,
+                false,
+                Pick::DEFAULTS[0]
+            ),
+            Trial::prepare(
+                &mut peer,
+                Role::Guest,
+                [3; 32],
+                None,
+                ROUND_LIMIT,
+                false,
+                Pick::DEFAULTS[1]
+            ),
         )?;
         let mut score = Score::default();
         score.award(0)?;
@@ -1149,13 +1511,17 @@ mod integration {
         };
         let remote = async {
             for i in 0..VICTORY_TICKS {
-                let packet = timeout(SETUP, peer.trial_messages().recv()).await?.ok_or("Missing victory note")?;
+                let packet = timeout(SETUP, peer.trial_messages().recv())
+                    .await?
+                    .ok_or("Missing victory note")?;
                 assert!(matches!(serde_json::from_slice(&packet)?, Note::Victory(n, 64) if n == i));
             }
             let mut mismatched = vec![64; usize::from(VICTORY_TICKS)];
             *mismatched.last_mut().unwrap() = 128;
             let finished = exchange(&mut peer, Note::Finished(score, mismatched)).await?;
-            assert!(matches!(finished, Note::Finished(s, inputs) if s == score && inputs == vec![64; usize::from(VICTORY_TICKS)]));
+            assert!(
+                matches!(finished, Note::Finished(s, inputs) if s == score && inputs == vec![64; usize::from(VICTORY_TICKS)])
+            );
             Ok(())
         };
         tokio::try_join!(launcher, native, remote)?;
@@ -1199,7 +1565,12 @@ mod integration {
                 assert!(line.contains("   mismatches "));
                 assert!(line.contains("   ahead="));
                 for label in [
-                    " rec=", " pace_calls=", " pace_us=", " wait_us=", " unconfirmed=", " corrected=",
+                    " rec=",
+                    " pace_calls=",
+                    " pace_us=",
+                    " wait_us=",
+                    " unconfirmed=",
+                    " corrected=",
                 ] {
                     assert!(line.contains(label), "Missing {label} in {line}");
                 }
@@ -1209,8 +1580,8 @@ mod integration {
         let (left, right, _, _) = tokio::try_join!(
             host.run(&mut a, |line| check_status(line, host_statuses)),
             guest.run(&mut b, |line| check_status(line, guest_statuses)),
-            client(&host, 0),
-            client(&guest, 1)
+            client(&host, 0, inject),
+            client(&guest, 1, inject)
         )?;
         assert_eq!(left, right);
         assert_eq!(statuses[0], statuses[1]);

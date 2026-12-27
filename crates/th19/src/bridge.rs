@@ -4,7 +4,7 @@ use crate::simulation::Timeline;
 use prismarine_rollback::MAX_PREDICTION;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 // Separate loopback connection, closed before the gameplay bridge opens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -144,6 +144,8 @@ pub enum Request {
     Select(Selection, u8),
     Selected([Pick; 2]),
     Victory(u8, u8),
+    Rematch(u32, Score),
+    Leave(Score),
     Seed([u32; 4]),
     Ready(WorldCheck),
     Frame {

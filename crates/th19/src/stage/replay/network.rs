@@ -52,8 +52,6 @@ fn check_clock(previous: u32, current: u32, logical: u32, recording: bool) -> Re
     Ok(())
 }
 
-static START: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
-
 #[cfg(feature = "trial-replay")]
 fn damage_rewinds(index: usize) -> Result<usize> {
     static INDICES: std::sync::OnceLock<Result<[Option<usize>; 2]>> = std::sync::OnceLock::new();
@@ -142,7 +140,6 @@ fn recorded_seed(base: usize, settings: Settings, round: u8) {
         }
     }
 }
-static SELECTED: std::sync::OnceLock<[Pick; 2]> = std::sync::OnceLock::new();
 
 static LISTENER: Mutex<Option<TcpListener>> = Mutex::new(None);
 static WIRE: Mutex<Option<Wire>> = Mutex::new(None);
@@ -341,12 +338,20 @@ pub(crate) fn select(
     let (port, token) = settings.bridge.ok_or("missing selection bridge")?;
     let mut lock = WIRE.lock().map_err(|_| "lost launcher socket")?;
     if lock.is_none() {
-        *lock = Some(Wire::connect(None, port, token)?);
+        let (wire, persistent) = Wire::trial(
+            port,
+            token,
+            settings.human && settings.script.ticks() == ROUND_LIMIT,
+        )?;
+        MATCH_NUMBER.set(persistent.then_some(1));
+        *lock = Some(wire);
     }
     let wire = lock.as_mut().ok_or("missing menu wire")?;
     if state.ready == [true; 2] {
         wire.send(&Request::Selected(state.picks))?;
-        if wire.receive::<[Pick; 2]>()? != state.picks || SELECTED.set(state.picks).is_err() {
+        if wire.receive::<[Pick; 2]>()? != state.picks
+            || SELECTED.replace(Some(state.picks)).is_some()
+        {
             return Err("incorrect character select agreement");
         }
         Ok([0; 2])
@@ -441,7 +446,7 @@ pub(crate) fn prepare(base: usize, settings: Settings) {
             unsafe { ((base + rva) as *mut u32).write_volatile(value) };
         }
     }
-    if Round::rng(memory, base) != Some(seed) || START.set(seed).is_err() {
+    if Round::rng(memory, base) != Some(seed) || START.replace(Some(seed)).is_some() {
         end(Err("failed to initialize round RNG"));
     }
     LOADING_TRIAL.set(settings.bridge.is_some());
@@ -466,9 +471,12 @@ struct Pending {
     words: [u32; 2],
 }
 thread_local! {
-    // Sample the real device poll for the next simulation tick. This
-    // gives P1 the same one-frame delay as the replay and logs exactly
-    // the pair sent through the normal device and gameplay clocks.
+    // Selection, seed and Run belong to the same native update thread.
+    static START: std::cell::Cell<Option<[u32; 4]>> = const { std::cell::Cell::new(None) };
+    static SELECTED: std::cell::Cell<Option<[Pick; 2]>> = const { std::cell::Cell::new(None) };
+    static MATCH_NUMBER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static RETURNING: std::cell::Cell<Option<(u32, usize)>> = const { std::cell::Cell::new(None) };
+    static DESYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VICTORY: std::cell::Cell<Option<(usize, u8, crate::bridge::Score)>> = const {std::cell::Cell::new(None)};
     static LOADING_TRIAL: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     static BETWEEN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
@@ -476,6 +484,9 @@ thread_local! {
     static POST_MATCH: std::cell::Cell<Option<(u32, ResultProbe)>> = const {std::cell::Cell::new(None)};
     #[cfg(feature = "trial-replay")]
     static UNCAPPED: std::cell::Cell<Option<bool>> = const {std::cell::Cell::new(None)};
+    // Sample the real device poll for the next simulation tick. This
+    // gives P1 the same one-frame delay as the replay and logs exactly
+    // the pair sent through the normal device and gameplay clocks.
     static HUMAN_INPUT: std::cell::Cell<u32> = const {std::cell::Cell::new(0)};
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
@@ -514,6 +525,119 @@ pub(crate) fn post_match_poll() -> Option<(u32, ResultProbe)> {
     Some((tick, mode))
 }
 
+pub(crate) fn returning() -> bool {
+    RETURNING.get().is_some()
+}
+
+pub(crate) fn return_poll() -> Option<(u32, usize)> {
+    let (tick, winner) = RETURNING.get()?;
+    RETURNING.set(Some((tick + 1, winner)));
+    Some((tick, winner))
+}
+
+impl Run {
+    fn completed_match(&self) -> Result<[u32; 2]> {
+        if !self.score.complete()
+            || self.network.is_some()
+            || self.next_seed.is_some()
+            || !self.history.frames.is_empty()
+            || !self.births.is_empty()
+            || !self.tasks.is_empty()
+            || !between_rounds()
+            || loading_trial()
+            || VICTORY.get().is_some()
+            || PENDING.with_borrow(Option::is_some)
+            || DESYNC.get()
+            || !retire::idle()
+            || START.get().is_none()
+            || SELECTED.get().is_none()
+            || RETURNING.get().is_none()
+        {
+            return Err("unfinished rollback at match boundary");
+        }
+        self.knockout_ids.ok_or("missing final enemy IDs")
+    }
+}
+
+fn stage_tasks_gone(base: usize, tasks: &[(u32, usize, usize)]) -> bool {
+    // A truncated walk cannot prove that the old managers disappeared.
+    if tasks.len() >= crate::observe::UPDATE_TASK_LIMIT || !tasks.iter().any(|t| t.0 == 11) {
+        return false;
+    }
+    !tasks.iter().any(|&(_, callback, _)| {
+        MANAGERS
+            .iter()
+            .any(|&(_, _, rva, _, _)| callback == base + rva)
+    })
+}
+
+// The character menu and the last stage tasks can overlap for a poll.
+pub(crate) fn stage_gone(base: usize) -> bool {
+    let memory = &crate::native::LocalMemory;
+    word(memory, base + layout::ROUND_ROOT) == Some(0)
+        && word(memory, base + layout::APP_ROOT)
+            .and_then(|app| update_tasks(memory, app as usize))
+            .is_some_and(|tasks| stage_tasks_gone(base, &tasks))
+}
+
+// Only called from the returned unready Versus menu, before any new input.
+pub(crate) fn rematch(base: usize, registry: &Mutex<Allocations>, leave: bool) -> Result<()> {
+    let memory = &crate::native::LocalMemory;
+    let next = MATCH_NUMBER
+        .get()
+        .and_then(|n| n.checked_add(1))
+        .ok_or("invalid match number")?;
+    let (score, ids) = RUN.with_borrow(|run| (run.score, run.completed_match()));
+    let ids = ids?;
+
+    let (discarded, bytes) = spawns::match_boundary()?;
+    #[cfg(feature = "enemy-arena")]
+    let retained = registry
+        .lock()
+        .map_err(|_| "missing rematch registry")?
+        .rematch_enemies(spawns::discarded)?;
+    #[cfg(not(feature = "enemy-arena"))]
+    let retained = {
+        let _ = registry;
+        0
+    };
+    report(
+        json!({"event":"rematch_ready","next":next,"score":score,"leave":leave,
+        "discarded":discarded,"discarded_bytes":bytes,"retained_enemies":retained,"enemy_ids":ids}),
+    );
+    let mut lock = WIRE.lock().map_err(|_| "lost launcher socket")?;
+    let wire = lock.as_mut().ok_or("missing rematch connection")?;
+    wire.send(&if leave {
+        Request::Leave(score)
+    } else {
+        Request::Rematch(next, score)
+    })?;
+    match wire.receive::<u32>()? {
+        0 => end(Ok(())),
+        n if !leave && n == next => (),
+        _ => return Err("incorrect rematch agreement"),
+    }
+    // Both games can have simulated different suffixes past the final hit.
+    // As for a round reset, carry only the confirmed enemy counters forward.
+    if !stage_gone(base) {
+        return Err("stage changed during rematch agreement");
+    }
+    restore_enemy_ids(memory, base, ids)?;
+    begin_match(next);
+    report(json!({"event":"match_begin","match":next}));
+    Ok(())
+}
+
+fn begin_match(next: u32) {
+    RUN.set(Run::default());
+    START.set(None);
+    SELECTED.set(None);
+    HUMAN_INPUT.set(0);
+    BETWEEN.set(false);
+    RETURNING.set(None);
+    MATCH_NUMBER.set(Some(next));
+}
+
 pub(crate) fn between_rounds() -> bool {
     BETWEEN.get()
 }
@@ -541,6 +665,14 @@ pub(crate) fn victory(base: usize, settings: Settings) -> [u32; 2] {
                     _ => end(Err("invalid post-match probe")),
                 };
                 POST_MATCH.set(Some((0, probe)));
+                return [0; 2];
+            }
+            if let Some(number) = MATCH_NUMBER.get() {
+                if DESYNC.get() {
+                    end(Err("cannot rematch after desync"));
+                }
+                report(json!({"event":"replay_end","match":number,"result":{"Ok":null}}));
+                RETURNING.set(Some((0, winner)));
                 return [0; 2];
             }
             end(Ok(()));
@@ -661,6 +793,7 @@ impl Connected {
         self.submitted.push(input.into());
         d.validate(&self.submitted, delay, seat, self.confirmed, self.matched)?;
         if let Some((index, ref reason)) = d.warning {
+            DESYNC.set(true);
             crate::native::hud::warn(index, reason);
         }
         self.confirmed = d.confirmed;
@@ -734,6 +867,18 @@ impl Session {
     }
 }
 
+fn restore_enemy_ids(memory: &impl GameMemory, base: usize, ids: [u32; 2]) -> Result<()> {
+    for (i, value) in ids.into_iter().enumerate() {
+        // SAFETY: Local confirmed snapshot of these two aligned globals.
+        // Called only after teardown, before the next stage is created.
+        unsafe { ((base + ENEMY_IDS + i * 4) as *mut u32).write_volatile(value) };
+    }
+    if [0, 4].map(|n| word(memory, base + ENEMY_IDS + n)) != ids.map(Some) {
+        return Err("next round enemy ID restore failed");
+    }
+    Ok(())
+}
+
 // The setup worker copies the second RNG at 0x11784e or 0x1178b1.
 // It generates all 256 wave-order entries before clearing the loading bit.
 pub(crate) fn prepare_next_round(base: usize, settings: Settings) {
@@ -744,6 +889,9 @@ pub(crate) fn prepare_next_round(base: usize, settings: Settings) {
         let Ok(mut run) = cell.try_borrow_mut() else {
             end(Err("unexpected nested round reset"))
         };
+        if run.score.complete() {
+            end(Err("unexpected round reset after match point"));
+        }
         #[cfg(feature = "trial-replay")]
         {
             let round = run.score.round() - 1;
@@ -836,14 +984,7 @@ impl Run {
             .take()
             .ok_or("missing confirmed enemy IDs")?;
         let prior_ids = [0, 4].map(|n| word(memory, base + ENEMY_IDS + n));
-        for (i, value) in ids.into_iter().enumerate() {
-            // SAFETY: Local confirmed snapshot of these two aligned globals.
-            // No surviving stage objects exist between teardown and creation.
-            unsafe { ((base + ENEMY_IDS + i * 4) as *mut u32).write_volatile(value) };
-        }
-        if [0, 4].map(|n| word(memory, base + ENEMY_IDS + n)) != ids.map(Some) {
-            return Err("next round enemy ID restore failed");
-        }
+        restore_enemy_ids(memory, base, ids)?;
         self.next_seed = Some(seed);
         report(
             json!({"event":"round_seed","round":self.score.round(),"before":before,"seed":seed,
@@ -887,9 +1028,11 @@ impl Run {
             #[cfg(feature = "trial-replay")]
             UNCAPPED.set(archived.map(|_| false));
             let delay = usize::from(settings.delay.unwrap_or_else(|| {
-                prismarine_rollback::recommended_delay(std::time::Duration::from_millis(BASE_RTT_MS))
+                prismarine_rollback::recommended_delay(std::time::Duration::from_millis(
+                    BASE_RTT_MS,
+                ))
             }));
-            if settings.seed.is_some() && START.get().copied() != settings.seed {
+            if settings.seed.is_some() && START.get() != settings.seed {
                 return Err("missed round seed boundary");
             }
             let rules = crate::versus::Rules::read(memory, base).ok_or("unsupported rules")?;
@@ -903,13 +1046,13 @@ impl Run {
                 return Err("unexpected trial settings or late start");
             }
             let initial = world::World::read(present, base)?;
-            let picks = SELECTED.get().copied();
+            let picks = SELECTED.get();
             let cards = if settings.bridge.is_some() {
                 Some(initial.starting_cards(memory, base, picks.ok_or("missing in-game picks")?)?)
             } else {
                 None
             };
-            let seed = self.next_seed.as_ref().or_else(|| START.get());
+            let seed = self.next_seed.or_else(|| START.get());
             report(
                 json!({"event":"network_start","round":self.score.round(),"score":self.score,"frame":now.frame,"seat":seat,"bridge":settings.bridge.is_some(),"base_rtt_ms":settings.bridge.is_none().then_some(BASE_RTT_MS),
                 "seed":seed,"seed_override":settings.seed.is_some() || ((settings.pair.is_some() || settings.bridge.is_some()) && seat==1),
@@ -1309,11 +1452,9 @@ impl Run {
                     } else {
                         "confirmed_knockout"
                     };
-                    report(
-                        json!({"event":event,"frame":frame,"round":number,
+                    report(json!({"event":event,"frame":frame,"round":number,
                         "winner":winner,"score":self.score,"matched":matched,"victory_ticks":crate::bridge::VICTORY_TICKS,
-                        "worlds":worlds.iter().take_while(|x| x.index_from(session.start.frame) <= matched).collect::<Vec<_>>()}),
-                    );
+                        "worlds":worlds.iter().take_while(|x| x.index_from(session.start.frame) <= matched).collect::<Vec<_>>()}));
                     VICTORY.set(Some((winner as usize, 0, self.score)));
                     let Driver::Connected(link) =
                         self.network.take().ok_or("missing session")?.driver
@@ -1367,6 +1508,58 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rematch_waits_for_old_stage_tasks_even_with_a_menu() {
+        let base = 0x400000;
+        let menu = (11, base + 1, 2);
+        assert!(!stage_tasks_gone(base, &[]));
+        assert!(!stage_tasks_gone(
+            base,
+            &[menu; crate::observe::UPDATE_TASK_LIMIT]
+        ));
+        for (slot, priority, callback, _, _) in MANAGERS {
+            assert!(!stage_tasks_gone(
+                base,
+                &[menu, (priority, base + callback, slot)]
+            ));
+        }
+        assert!(stage_tasks_gone(base, &[menu]));
+    }
+
+    #[test]
+    fn rematch_requires_teardown_and_clears_match_local_state() {
+        let mut run = Run {
+            score: crate::bridge::Score([2, 1]),
+            knockout_ids: Some([9, 7]),
+            ..Run::default()
+        };
+        START.set(Some([1, 2, 3, 4]));
+        SELECTED.set(Some(Pick::DEFAULTS));
+        BETWEEN.set(true);
+        HUMAN_INPUT.set(255);
+        assert!(run.completed_match().is_err());
+        RETURNING.set(Some((500, 0)));
+        run.births.push_back(vec![3]);
+        assert!(run.completed_match().is_err());
+        run.births.clear();
+        DESYNC.set(true);
+        assert!(run.completed_match().is_err());
+        DESYNC.set(false);
+        assert_eq!(run.completed_match(), Ok([9, 7]));
+        RUN.set(run);
+        begin_match(2);
+        RUN.with_borrow(|r| {
+            assert_eq!(r.score, crate::bridge::Score::default());
+            assert_eq!(r.knockout_ids, None);
+            assert!(r.completed_match().is_err());
+        });
+        assert_eq!(MATCH_NUMBER.get(), Some(2));
+        assert_eq!(START.get(), None);
+        assert_eq!(SELECTED.get(), None);
+        assert_eq!(HUMAN_INPUT.get(), 0);
+        assert!(!between_rounds() && !returning());
+    }
 
     #[test]
     fn reused_checksum_buffer_preserves_wire_digests() {

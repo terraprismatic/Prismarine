@@ -228,7 +228,6 @@ pub(crate) enum Release {
     Array(usize),
 }
 
-#[cfg(feature = "enemy-arena")]
 pub(super) fn idle() -> bool {
     STATE.with_borrow(|s| {
         !s.replaying

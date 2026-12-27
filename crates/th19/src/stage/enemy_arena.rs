@@ -61,6 +61,36 @@ impl Arena {
 }
 
 impl Allocations {
+    // Only previously freed slots can move back to ready. A discarded
+    // prediction retains its generation and is never returned here.
+    pub(crate) fn rematch_enemies(&mut self, discarded: impl Fn(usize) -> bool) -> Result<usize> {
+        let mut free = vec![false; self.enemy.slots.len()];
+        for &index in self.enemy.ready.iter().chain(&self.enemy.withheld) {
+            let seen = free.get_mut(index).ok_or("invalid free enemy slot")?;
+            if std::mem::replace(seen, true) {
+                return Err("duplicate free enemy slot");
+            }
+        }
+        let mut retained = 0;
+        for (index, slot) in self.enemy.slots.iter().enumerate() {
+            let addr = slot.0.get().addr();
+            if free[index] {
+                if self.enemy.owners[index].is_some()
+                    || self.born(addr).is_some()
+                    || discarded(addr)
+                {
+                    return Err("owned free enemy slot");
+                }
+            } else if self.enemy_owner(addr)? == Some(index) && discarded(addr) {
+                retained += 1;
+            } else {
+                return Err("live enemy at character select");
+            }
+        }
+        self.enemy.after_reset();
+        Ok(retained)
+    }
+
     pub(crate) fn allocate_enemy(&mut self) -> Option<*mut u8> {
         let index = self.enemy.ready.pop()?;
         let ptr = self.enemy.slots[index].0.get().cast::<u8>();
@@ -111,6 +141,22 @@ impl Allocations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rematch_keeps_detached_generations_and_requires_native_teardown() {
+        let mut live = Allocations::default();
+        assert!(live.enemy.configure(2));
+        let detached = live.allocate_enemy().unwrap().addr();
+        let old = live.born(detached);
+        let released = live.allocate_enemy().unwrap().addr();
+        live.retire_enemy(released, false, true).unwrap();
+        assert!(live.rematch_enemies(|_| false).is_err());
+        assert!(live.allocate_enemy().is_none());
+        assert_eq!(live.rematch_enemies(|a| a == detached), Ok(1));
+        assert_eq!(live.born(detached), old);
+        assert_eq!(live.allocate_enemy().unwrap().addr(), released);
+        assert!(live.allocate_enemy().is_none());
+    }
 
     #[test]
     fn enemy_slots_wait_for_reset_and_validate_generations() {
