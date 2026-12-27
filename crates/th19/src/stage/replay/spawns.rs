@@ -701,6 +701,47 @@ fn timeout_suffix(prior: u64, live: &Allocations, serials: &[u64]) -> Option<usi
     })
 }
 
+// Suika/Orin frame 6612: a complete ECL pair is destroyed, then the
+// allocator immediately reuses its address for a different generation.
+// releasing() checked the old link before deletion; read only the new one.
+fn replaced_script(prior: u64, live: &Allocations, serials: &[u64], after: &Stage) -> bool {
+    if live.sequence().checked_sub(prior) != Some(6) || serials != [prior + 5, prior + 6] {
+        return false;
+    }
+    TAPE.with_borrow(|t| {
+        let mut entries = t.entries.iter().filter(|b| b.serial > prior);
+        let (Some(old), Some(link), Some(new), Some(node), None) = (
+            entries.next(),
+            entries.next(),
+            entries.next(),
+            entries.next(),
+            entries.next(),
+        ) else {
+            return false;
+        };
+        let context = new.ptr.addr();
+        let address = node.ptr.addr();
+        [old, link, new, node].iter().all(|b| !b.array)
+            && [old.serial, link.serial, new.serial, node.serial]
+                == [prior + 1, prior + 2, prior + 5, prior + 6]
+            && [
+                old.bytes.len(),
+                link.bytes.len(),
+                new.bytes.len(),
+                node.bytes.len(),
+            ] == [ecl::CONTEXT, ecl::NODE, ecl::CONTEXT, ecl::NODE]
+            && [old.released, link.released, new.released, node.released]
+                == [Some(prior + 3), Some(prior + 4), None, None]
+            && old.ptr == new.ptr
+            && (link.ptr == node.ptr || live.born(link.ptr.addr()).is_none())
+            && live.born(context) == Some(new.serial)
+            && live.born(address) == Some(node.serial)
+            && after.regions.get(&context).map(|r| r.kind) == Some(Kind::Core("ecl_context"))
+            && after.regions.get(&address).map(|r| r.kind) == Some(Kind::Core("ecl_node"))
+            && word(after, address) == Some(context as u32)
+    })
+}
+
 fn transient_groups(prior: u64, live: &Allocations, serials: &[u64]) -> Option<(usize, usize)> {
     let extra = live.sequence().checked_sub(prior + serials.len() as u64)?;
     if extra == 0 || !extra.is_multiple_of(4) {
@@ -885,6 +926,10 @@ pub(super) fn transition(
             && let Some(count) = timeout_suffix(prior, live, &serials)
         {
             report(json!({"event":"transient_timeout","frame":after.frame(),"count":count}));
+            return Ok(serials);
+        }
+        if mode.is_late() && replaced_script(prior, live, &serials, after) {
+            report(json!({"event":"replaced_script","frame":after.frame()}));
             return Ok(serials);
         }
         if mode.is_late()
@@ -1094,6 +1139,58 @@ mod tests {
                 live.remove(ptr);
             }
             assert_eq!(transient_groups(prior, &live, &[]), valid.then_some((1, 0)));
+        }
+    }
+
+    #[test]
+    fn same_tick_script_reuse_requires_both_generations_and_links() {
+        let mut live = Allocations::default();
+        let mut context = vec![0u8; ecl::CONTEXT];
+        let mut node = [0u8; ecl::NODE];
+        let addr = context.as_ptr().addr();
+        for (old_valid, new_valid) in [(true, true), (false, true), (true, false)] {
+            let prior = live.sequence();
+            for (old, valid) in [(true, old_valid), (false, new_valid)] {
+                node[..4].copy_from_slice(&(addr + usize::from(!valid)).to_le_bytes());
+                for data in [&mut context[..], &mut node[..]] {
+                    let ptr = data.as_mut_ptr();
+                    // SAFETY: Both buffers live across both synthetic generations.
+                    unsafe {
+                        live.register(ptr, data.len());
+                        record(ptr, data.len(), live.sequence(), false);
+                    }
+                }
+                if old {
+                    for ptr in [context.as_mut_ptr(), node.as_mut_ptr()] {
+                        releasing(ptr.addr(), &live);
+                        live.remove(ptr);
+                    }
+                }
+            }
+            let mut after = Stage::empty(Round {
+                address: 1,
+                frame: 6612,
+                flags: layout::ROUND_ACTIVE,
+                inputs: [0; 2],
+            });
+            after
+                .insert(None, addr, Kind::Core("ecl_context"), &context)
+                .unwrap();
+            after
+                .insert(None, node.as_ptr().addr(), Kind::Core("ecl_node"), &node)
+                .unwrap();
+            assert_eq!(
+                replaced_script(prior, &live, &[prior + 5, prior + 6], &after),
+                old_valid && new_valid
+            );
+            assert!(!replaced_script(
+                prior,
+                &live,
+                &[prior + 1, prior + 2],
+                &after
+            ));
+            live.remove(context.as_mut_ptr());
+            live.remove(node.as_mut_ptr());
         }
     }
 
