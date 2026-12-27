@@ -26,8 +26,41 @@ unsupported in this trial. Check the build ID in BUILD.txt if unsure.
 All 19 characters and 39 starting card slots are selectable. Some
 combinations can still stop the match. Picks stay fixed for the match.
 The trial uses Lunatic, two lives, 300 seconds per round and first to
-two wins. The roster unlock and rules apply to this session. For a
-rematch, create a new room.
+two wins. The roster unlock and rules apply to this session. By default,
+create a new room for a rematch.
+
+## Experimental rematches (development builds only)
+
+Both players must start the **same rematch-capable build** with
+`PRISMARINE_REMATCH=1`. This is not in `725db127-arena`. From PowerShell
+in a new trial folder:
+
+```powershell
+$env:PRISMARINE_REMATCH = '1'
+.\prismarine-versus.exe
+```
+
+The room, seats and delay persist. After match point, let the victory
+dialogue advance automatically. To stop, either player can press **F10**
+while TH19 has focus and the returning-to-select prompt is visible. Both
+sides exit after the transition. Otherwise, pick characters and cards again
+and play from 0–0. A desync, failed teardown, timeout or disagreement stops
+the session instead of carrying uncertain state into another match.
+
+Keep the launcher open through cleanup. Share one ZIP per player with the
+same session ID, and include the match and round numbers. For analysis, split
+the original ZIPs into a **new** folder before using the single-match tools:
+
+```powershell
+python -B scripts/split-session.py HOST.zip GUEST.zip split-logs
+```
+
+The command prints each match number and derived ID. Run `verify-versus.py`
+on each resulting host/guest pair, host first. A completion marker alone
+does not verify inputs or worlds. The split ZIPs retain session metadata and
+post-match diagnostics but omit the redundant inputs file. Keep the originals.
+The first live check should change characters and cards for match two, then
+end with F10 and verify both matches. Native rematches are not yet live-tested.
 
 ## In-game public rooms (development builds)
 
@@ -53,7 +86,7 @@ menu table. Press P1 shot to enter, arrows to navigate and bomb to go back.
 Room titles and build/rule summaries are public. Keep personal information
 out of titles. Usernames travel over the peer connection, not in the listing.
 Direct play shares network addresses with the opponent. The launcher logs
-connection status, including the opponent's username. One match per launch.
+connection status, including the opponent's username. Single match by default.
 
 For a standalone smoke test, `prismarine-versus.exe --menu-test` checks
 submission of the title overlay and exits without connecting to a room server.

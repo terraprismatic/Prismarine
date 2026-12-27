@@ -77,6 +77,25 @@ and frame, not the two machines' wall clocks.
   sums ticks requested for replay; the native `network_corrected` events
   establish which passes were actually adopted.
 
+## Multi-match sessions
+
+For `PRISMARINE_REMATCH=1`, [split the session ZIPs](private-trial.md#experimental-rematches-development-builds-only)
+before triage. Match 1 starts at the session header. Each `match_begin`
+marks the next agreed selection. A numbered `replay_end` after `match_complete`
+ends gameplay for that match, not the process. Check the separate post-match
+records for `returned_selection`, `rematch_ready`, `rematch_timeout` or a
+later `replay_end` error. The source session ID and ordinal remain in the
+split header. Do not treat a successful split as a successful verification.
+
+At `rematch_ready`, compare `enemy_ids` between peers and track `discarded`,
+`discarded_bytes` and `retained_enemies` **per seat** over time. Rejected
+predictions can differ; detached storage remains registered across matches,
+under the existing 8 MiB limit. Previously freed enemy slots return to the
+ready list only after stage teardown and ownership checks. Growth toward the
+limit needs investigation, not a registry reset. For a second-game failure,
+compare the new selection, seed, equipped cards and initial world before
+looking at the first correction.
+
 ## Offline GGRS pacing lab
 
 Use completed trial archives, host first (pass a combined ZIP twice). Cargo
