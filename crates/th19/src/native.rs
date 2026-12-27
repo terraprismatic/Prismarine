@@ -515,7 +515,10 @@ pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
         return std::ptr::null_mut();
     };
     #[cfg(feature = "offline-lab")]
-    if network_lab()
+    let trial_allocations = !lab::waiting_for_lobby();
+    #[cfg(feature = "offline-lab")]
+    if trial_allocations
+        && network_lab()
         && crate::stage::watch::supported(size)
         && !(duel_recording() && size == crate::stage::watch::ANIMATION_LEN)
         && let Some(registry) = TRACKED.get()
@@ -525,7 +528,8 @@ pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
         return ptr.cast();
     }
     #[cfg(feature = "offline-lab")]
-    if track_births()
+    if trial_allocations
+        && track_births()
         && !crate::stage::replay::spawns::effect_size(size)
         && let Some(registry) = TRACKED.get()
         && let Some(address) = crate::stage::replay::spawns::take(size, registry, false)
@@ -533,7 +537,7 @@ pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
         return address.cast();
     }
     #[cfg(feature = "enemy-arena")]
-    if size == crate::stage::ENEMY_LEN && creating_enemy() {
+    if trial_allocations && size == crate::stage::ENEMY_LEN && creating_enemy() {
         let mut live = TRACKED.get().unwrap().lock().unwrap();
         if let Some(ptr) = live.allocate_enemy() {
             #[cfg(feature = "trial-replay")]
@@ -556,7 +560,8 @@ pub unsafe extern "C" fn prismarine_allocate(size: usize) -> *mut c_void {
     }
     // Consume a recorded birth first. Only fresh overflow slots enter the arena.
     #[cfg(feature = "trial-replay")]
-    if size == crate::stage::damage_arena::LEN
+    if trial_allocations
+        && size == crate::stage::damage_arena::LEN
         && creating_damage()
         && let Some(registry) = TRACKED.get()
         && let Ok(mut live) = registry.lock()

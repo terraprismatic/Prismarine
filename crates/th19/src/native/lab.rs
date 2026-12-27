@@ -180,6 +180,9 @@ unsafe extern "thiscall" fn enemy_factory(
     // Preserve the native wrapper's locking and cleanup around D6BA2.
     let original =
         unsafe { std::mem::transmute::<usize, Factory>(lab_base() + ENEMY_FACTORY.target) };
+    if waiting_for_lobby() {
+        return unsafe { original(this, len, align) };
+    }
     if len != crate::stage::ENEMY_LEN || align != 4 || ENEMY_FACTORY_ACTIVE.replace(true) {
         std::process::abort();
     }
@@ -213,6 +216,9 @@ unsafe extern "C" fn trial_reset() {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(base + TRIAL_RESET.target)() };
     #[cfg(feature = "enemy-arena")]
     TRACKED.get().unwrap().lock().unwrap().enemy.after_reset();
+    if waiting_for_lobby() {
+        return;
+    }
     if let Some(settings) = MODE.get().and_then(|m| m.network()) {
         crate::stage::replay::network::prepare_next_round(base, settings);
         #[cfg(feature = "enemy-arena")]
@@ -221,6 +227,9 @@ unsafe extern "C" fn trial_reset() {
 }
 
 fn trial_selection(base: usize) -> Option<[crate::bridge::Pick; 2]> {
+    if waiting_for_lobby() {
+        return None;
+    }
     let returned = crate::stage::replay::network::returning()
         && crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT) == Some(0);
     if !(AUTO_MENU.load(Ordering::Relaxed) || returned)
@@ -388,7 +397,8 @@ unsafe extern "C" fn allocate_background(len: usize) -> *mut c_void {
             || network_lab()
                 && (crate::stage::replay::spawns::effect_size(len)
                     || game_callers().any(|rva| matches!(rva, 0x1288fb | 0x128919 | 0x128f30))));
-    if effect
+    if !waiting_for_lobby()
+        && effect
         && let Some(registry) = TRACKED.get()
         && let Some(ptr) = crate::stage::replay::spawns::take(len, registry, true)
     {
