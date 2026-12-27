@@ -5,7 +5,9 @@ standalone can play together. Junowen, thcrap and the balance patch are
 unsupported in this trial. Check the build ID in BUILD.txt if unsure.
 
 1. Close TH19. Extract Prismarine outside the game folder and open
-   prismarine-versus.exe. Sign in to Steam if applicable. Choose Game folder
+   `Play-Rematches.cmd` for multiple matches or `prismarine-versus.exe` for
+   a single match. Both players must use the same option. Sign in to Steam
+   if applicable. Choose Game folder
    if needed. In Display, set frame skip to 0 and turn off the startup
    prompt. Different resolutions are allowed.
 2. Choose a username (1–24 letters, digits, spaces, dots, hyphens or
@@ -29,11 +31,11 @@ The trial uses Lunatic, two lives, 300 seconds per round and first to
 two wins. The roster unlock and rules apply to this session. By default,
 create a new room for a rematch.
 
-## Experimental rematches (development builds only)
+## Experimental rematches
 
-Both players must start the **same rematch-capable build** with
-`PRISMARINE_REMATCH=1`. This is not in `725db127-arena`. From PowerShell
-in a new trial folder:
+Both players should double-click `Play-Rematches.cmd` in the extracted
+folder. This sets `PRISMARINE_REMATCH=1` for just that launch. Alternatively,
+run these commands in PowerShell from the new trial folder:
 
 ```powershell
 $env:PRISMARINE_REMATCH = '1'
@@ -60,7 +62,8 @@ on each resulting host/guest pair, host first. A completion marker alone
 does not verify inputs or worlds. The split ZIPs retain session metadata and
 post-match diagnostics but omit the redundant inputs file. Keep the originals.
 The first live check should change characters and cards for match two, then
-end with F10 and verify both matches. Native rematches are not yet live-tested.
+end with F10 and verify both matches. Local two-instance playback has passed
+five consecutive matches. Human Internet rematches remain experimental.
 
 ## In-game public rooms (development builds)
 

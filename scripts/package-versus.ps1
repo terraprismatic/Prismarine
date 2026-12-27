@@ -44,6 +44,12 @@ try {
     Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/Prismarine-LICENSE.txt"
     Copy-Item -LiteralPath 'docs/private-trial.md' -Destination "$stage/START-HERE.txt"
     @(
+        '@echo off'
+        'setlocal'
+        'set "PRISMARINE_REMATCH=1"'
+        'start "" /D "%~dp0" "%~dp0prismarine-versus.exe"'
+    ) | Set-Content -LiteralPath "$stage/Play-Rematches.cmd" -Encoding ascii
+    @(
         $buildId
         "Prismarine revision $prismarineRevision"
         "Adapter feature $adapterFeature"
