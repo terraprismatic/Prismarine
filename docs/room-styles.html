@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prismarine · Room studies</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #f6f4ed; color: #202934; font: 14px/1.4 system-ui, sans-serif }
+button, select, input { color: inherit; font: inherit }
+button, select { cursor: pointer }
+button { border: 0; background: none; padding: 0 }
+button:focus-visible, select:focus-visible { outline: 2px solid #d65070; outline-offset: 2px }
+[hidden] { display: none !important }
+header, nav, main, footer { width: min(1304px, 95%); margin: auto }
+header, nav, .controls, .tabs, .caption, .caption button, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header { padding: 22px 0 16px }
+header svg { width: 38px; height: 38px }
+h1 { font: bold 28px/1.1 Georgia, serif; letter-spacing: -1px; margin: 0 }
+h1 i { font-weight: normal; color: #32665f }
+header p { color: #5b6267; margin: 0 0 0 auto; font-size: 13px }
+.bar { position: sticky; top: 0; background: #f6f4ed; z-index: 2; border-block: 1px solid #ccd1ca }
+nav { justify-content: space-between; padding: 9px 0 }
+.tabs { gap: 3px }
+.tabs button, select { border-radius: 5px; padding: 7px 12px; font-weight: 600; font-size: 13px }
+.tabs button:hover, select:hover { background: #e3e9e2 }
+.tabs [aria-pressed=true], .tabs [aria-pressed=true]:hover { background: #163f40; color: #fff }
+.controls { gap: 9px; font-size: 13px }
+.controls label { white-space: nowrap }
+select { border: 1px solid #bdc6be; background: transparent; padding: 5px 7px }
+input { accent-color: #116661 }
+main { display: grid; grid-template-columns: repeat(2, minmax(0, 640px)); gap: 22px 24px; padding: 20px 0 }
+main.single { grid-template-columns: minmax(0, 640px); justify-content: center }
+main.large { grid-template-columns: minmax(0, 1280px) }
+.caption { gap: 8px; margin-bottom: 9px }
+.caption button { gap: 8px; font: bold 20px Georgia, serif }
+.caption button:hover { color: #b24460 }
+.caption b { color: #b24460; font: bold 14px monospace; border: 1px solid; padding: 2px 6px; border-radius: 50% }
+.caption span { color: #5f6567; font-size: 12px }
+.caption .size { margin-left: auto; font: 12px Consolas, monospace }
+footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding: 14px 0 28px; justify-content: space-between }
+@media (max-width: 960px) {
+  main { grid-template-columns: minmax(0, 640px); justify-content: center }
+  header p { margin: 0 }
+  .bar { position: static }
+  .tabs button { padding: 6px 8px }
+}
+
+/* Scale the whole inner view, never individual labels or hit boxes. */
+.viewport { aspect-ratio: 4/3; position: relative; overflow: hidden; background: #182838 }
+.scene { width: 640px; height: 480px; transform-origin: 0 0; position: absolute; color: #f5fbff }
+.scene > svg { position: absolute; inset: 0; width: 100%; height: 100% }
+.plain .scene > svg { display: none }
+.wordmark { position: absolute; width: 100%; text-align: center; top: 42px; font: 600 23px/1.1 Bahnschrift, sans-serif; letter-spacing: 2px; text-shadow: 0 2px 2px #000, 0 0 6px #000 }
+.scene::after { position: absolute; left: 28px; top: 91px; width: 584px; height: 348px; outline: 1px dashed #fff; box-shadow: 0 0 0 2px #16223480; pointer-events: none }
+.forms .scene::after { left: 88px; top: 118px; width: 464px; height: 276px }
+.compare .scene::after { content: '' }
+.panel {
+  --mint: #77ffde; --pink: #ffaccb; --soft: #c0dadd; --rule: #86ddd840;
+  position: absolute; left: 50%; top: 254px; transform: translate(-50%, -50%);
+  width: 480px; height: 272px; padding: 12px 19px; isolation: isolate;
+  background: #0a1932ed; font: var(--body); filter: drop-shadow(0 6px 10px #010c2280);
+}
+.forms .panel { width: 332px; height: 216px; padding: 12px 20px }
+.panel::before, .panel::after, .trim { position: absolute; pointer-events: none; z-index: -1 }
+.trim { overflow: visible; display: none }
+.panel h2 { margin: 0; font: var(--title); text-transform: var(--case); letter-spacing: var(--spacing, 0) }
+.panel .head, .actions, .label { display: flex; align-items: center; justify-content: space-between }
+.head { height: 36px; border-bottom: 1px solid var(--rule) }
+.count { color: var(--mint) }
+.grid { display: grid; grid-template-columns: 32% 35% 24% 9%; align-items: center; text-align: left; padding: 0 8px; width: calc(100% - 7px) }
+.columns { height: 23px; color: var(--mint); font-size: 10px; letter-spacing: 1px; text-transform: uppercase }
+.grid > :last-child { text-align: center }
+.rows { position: relative; height: 138px; touch-action: pan-y }
+.row { height: 23px; position: relative; border-bottom: 1px solid #bcecff12 }
+.row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 4px }
+.row .players { color: #dfedf8; display: flex; align-items: center; gap: 5px; min-width: 0 }
+.players span { overflow: hidden; text-overflow: ellipsis }
+.players i { color: var(--pink); font: bold italic 10px Georgia, serif }
+.row .patch, .row .full, .note.warn { color: var(--pink) }
+.row:hover:not(.selected) { background: #a5d9ff1c }
+.row.selected { background: #225967; color: var(--mint) }
+.row:focus-visible { outline-offset: -2px }
+.track { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; background: linear-gradient(90deg, transparent 3px, var(--rule) 3px 5px, transparent 5px) }
+.thumb { position: absolute; left: 3px; width: 2px; background: var(--mint) }
+.note { color: var(--soft); height: 29px; display: flex; align-items: center; white-space: nowrap }
+.actions { gap: 8px; justify-content: flex-start }
+.actions small { margin-left: auto; color: var(--soft); font-size: 11px }
+.action { padding: 0 13px; height: 25px; background: #264864; color: white; border: 1px solid #489aab }
+.action:hover, .action.hot, .action:focus-visible { background: var(--mint); color: #092238; border-color: var(--mint) }
+.sub { margin: 0; color: var(--soft); line-height: 26px }
+.label { height: 20px; color: var(--mint) }
+.label span { color: var(--soft); font-size: 11px }
+.name { background: #041127d9; border: 1px solid var(--rule); border-bottom-color: var(--mint); height: 28px; width: 100%; padding: 0 8px; font-size: 13px; caret-color: var(--mint) }
+.name:focus { outline: 1px solid var(--mint) }
+.spectate { display: flex; gap: 7px; align-items: center; height: 25px; padding-top: 5px; cursor: pointer }
+.spectate input { margin: 0; width: 14px; height: 14px; accent-color: var(--mint); cursor: pointer; color-scheme: dark }
+form .note { height: 29px; font-size: 11px }
+
+/* Type can be auditioned independently of the frame. */
+.type-a { --title: italic bold 21px/1 'Palatino Linotype', Georgia, serif; --body: bold 12px/1.2 Candara, 'Trebuchet MS', sans-serif }
+.type-b { --title: italic 750 19px/1 Bahnschrift, 'Arial Black', sans-serif; --case: uppercase; --spacing: 1px; --body: 500 12px/1.2 Bahnschrift, Arial, sans-serif }
+.type-c { --title: bold 18px/1 'Segoe Print', cursive; --body: 12px/1.2 'Trebuchet MS', sans-serif }
+.type-d { --title: bold 17px/1 'Cascadia Mono', Consolas, monospace; --case: uppercase; --spacing: 1px; --body: 12px/1.2 Tahoma, sans-serif }
+
+/* A · Moonlace — an inset keyline with a moon clasp and pendant. */
+.a .panel { background: radial-gradient(ellipse at 100% 0, #482e51a6, transparent 60%), #0b1731eb; border-radius: 28px 4px; box-shadow: inset 0 0 0 1px #90eed9 }
+.a .panel::before { content: ''; inset: 5px; border: 1px solid #82cec080; border-radius: 23px 2px }
+.a .lace { display: block; width: 220px; top: -19px; left: calc(50% - 110px); height: 38px }
+.a .pendant { display: block; width: 112px; bottom: -19px; left: calc(50% - 56px); height: 34px }
+.a .row.selected { background: linear-gradient(90deg, #286771, #22506899 80%, transparent); box-shadow: inset 0 1px #70eccc60, inset 0 -1px #70eccc60 }
+.a .row.selected::before { content: ''; position: absolute; left: -3px; width: 6px; height: 6px; transform: rotate(45deg); background: var(--pink); box-shadow: 0 0 7px #ff98bf }
+.a .action { border-radius: 11px 2px; border-color: #7cd8ce; background: #18344e }
+.a .action:is(:hover, .hot, :focus-visible) { background: var(--mint) }
+.a h2 { color: #fff1f7 }
+
+/* B · Slipstream — cut corners, angled rails and a reversed cursor. */
+.b .panel { --edge: polygon(0 0, calc(100% - 29px) 0, 100% 29px, 100% 100%, 16px 100%, 0 calc(100% - 16px)); clip-path: var(--edge); background: linear-gradient(130deg, #56ffdb, #4fbfc7 60%, #ff91b9) }
+.b .panel::before { content: ''; inset: 2px; clip-path: var(--edge); background: linear-gradient(105deg, #0a1932 65%, #142f4a) }
+.b .panel::after { content: ''; right: 0; bottom: 0; width: 68px; height: 7px; background: repeating-linear-gradient(-58deg, #ff96bd 0 4px, transparent 4px 7px) }
+.b .head { border-color: var(--mint); padding-right: 9px }
+.b h2 { text-shadow: 2px 2px #346582 }
+.b .row.selected { background: var(--mint); clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); color: #061d34 }
+.b .selected :is(span, i) { color: inherit }
+.b .selected :is(.patch, i) { color: #76204e }
+.b .action { transform: skewX(-10deg); border: none; box-shadow: inset 0 -2px #6cdfd3 }
+.b .action.hot { box-shadow: inset 0 -3px #ff9fc5 }
+
+/* C · Lotus — ink-blue water, a floating blossom and curved ribbons. */
+.c .panel { --mint: #a0ffe8; border-radius: 22px; background: linear-gradient(160deg, #144354f5, #0b1e39ed 45%, #182541f5); box-shadow: inset 0 0 0 2px #b6f7e4, 0 0 0 3px #103547 }
+.c .flower { display: block; width: 96px; height: 65px; right: -27px; top: -34px }
+.c .water { display: block; width: 172px; height: 66px; right: 1px; bottom: 0 }
+.c .count { padding-right: 18px }
+.c .head { border: 0 }
+.c .columns { border-radius: 12px; background: #00152c80 }
+.c .row { border: none }
+.c .row.selected { background: #88ffe632; box-shadow: inset 0 0 0 1px #90e9ca99; border-radius: 12px }
+.c .action, .c .name { border-radius: 15px }
+.c .action { background: #17374c; border-color: #9bcac8 }
+.c .action:is(:hover, .hot, :focus-visible) { background: #ffc2d7; border-color: #ffc2d7 }
+.c .actions small { text-shadow: 0 1px 2px #00182d }
+
+/* D · Starcade — two-tone stepped edges, sprite stars and a pixel cursor. */
+.d .panel { --mint: #71ffdc; --pink: #ff98c5; background: #111935f5; box-shadow: 0 -3px #87e9df, 0 3px #b578a9, -3px 0 #87e9df, 3px 0 #b578a9, 0 -6px #091027, -6px 0 #091027, 6px 0 #091027, 0 6px #091027, 3px 8px #091027 }
+.d .panel::before { content: ''; inset: 4px; border: 1px solid #67619a }
+.d .stars { display: block; right: 13px; top: -16px; width: 74px; height: 27px }
+.d .head { border-bottom: 2px dotted #6374a1 }
+.d h2 { text-shadow: 2px 2px #ab4d86 }
+.d .row:nth-child(odd) { background: #39386063 }
+.d .row.selected { background: #4f3560; box-shadow: inset 0 -1px #ff9fc4, inset 0 1px #ff9fc4; color: #fff }
+.d .row.selected::before { content: ''; position: absolute; left: -6px; width: 10px; height: 14px; background: var(--mint); clip-path: polygon(0 0,30% 0,30% 15%,60% 15%,60% 30%,80% 30%,80% 45%,100% 45%,100% 60%,80% 60%,80% 75%,60% 75%,60% 90%,30% 90%,30% 100%,0 100%) }
+.d .action { box-shadow: inset -2px -2px #0004, inset 2px 2px #fff3, 2px 2px #020821; border: 0; font-weight: bold }
+</style>
+</head>
+<body>
+<!-- Original stand-in scenery, not a captured game asset. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="sky" x2="0" y2="1">
+    <stop stop-color="#090f22"/><stop offset=".38" stop-color="#1b4352"/><stop offset=".75" stop-color="#84b6ab"/><stop offset=".9" stop-color="#ffefd7"/><stop offset="1" stop-color="#88c3be"/>
+  </linearGradient>
+  <radialGradient id="glow"><stop stop-color="#fff9c9"/><stop offset=".25" stop-color="#ffda67" stop-opacity=".5"/><stop offset="1" stop-color="#ffa955" stop-opacity="0"/></radialGradient>
+  <linearGradient id="flame" x2="0" y2="1"><stop stop-color="#ffcf57" stop-opacity="0"/><stop offset="1" stop-color="#ffdf75"/></linearGradient>
+  <g id="wisp">
+    <circle r="30" fill="url(#glow)"/>
+    <path fill="url(#flame)" d="M-4 6C-23-9 15-21 4-50S-4-86 5-94C-5-66 34-40 8-15Q0-7 6-4Q8 8-4 6"/>
+    <path fill="#fff6bc" d="M0 4Q-10 0 2-11Q0-6 4-3Q8 3 0 4"/>
+  </g>
+  <path id="spark" d="M0-6Q1 0 5 0Q0 1 0 6Q-1 0-5 0Q0-1 0-6"/>
+  <pattern id="specks" width="151" height="113" patternUnits="userSpaceOnUse" fill="#d0fff3">
+    <circle cx="32" cy="38" r="1"/><circle cx="98" cy="31" r=".8"/><circle cx="130" cy="8" r=".7"/><circle cx="56" cy="97" r=".8"/><circle cx="7" cy="69" r=".8"/>
+    <use href="#spark" transform="translate(88 74) scale(.6)"/>
+  </pattern>
+  <pattern id="ripples" width="52" height="26" patternUnits="userSpaceOnUse" fill="none" stroke="#d6fff3" stroke-width=".7">
+    <path d="M0 26a26 26 0 0 1 52 0M5 26a21 21 0 0 1 42 0M10 26a16 16 0 0 1 32 0M15 26a11 11 0 0 1 22 0M20 26a6 6 0 0 1 12 0"/>
+  </pattern>
+  <symbol id="landscape" viewBox="0 0 640 480">
+    <rect width="640" height="480" fill="url(#sky)"/>
+    <g fill="none" stroke="#85dbce" opacity=".16" transform="translate(320 244) rotate(-24)">
+      <ellipse rx="308" ry="188"/><ellipse rx="316" ry="194"/><ellipse rx="351" ry="208" stroke-width="7" stroke-dasharray="1 6"/><ellipse rx="362" ry="218"/><ellipse rx="370" ry="224"/>
+    </g>
+    <rect width="640" height="400" fill="url(#specks)" opacity=".58"/>
+    <path fill="#224c5b" opacity=".5" d="M0 212L38 248 62 242 122 310 192 284 279 314 368 241 400 248 486 193 544 247 572 236 640 151V326Q425 300 241 368L0 328Z"/>
+    <path fill="#214459" opacity=".65" d="M0 252L42 276 69 266 109 304 135 312 188 349 292 328 342 365 440 347 498 301 535 292 610 232 640 250V303Q531 401 360 374Q96 328 0 350Z"/>
+    <path fill="#c2e8df" opacity=".46" d="M0 294Q203 373 484 317Q350 357 113 338L0 357ZM640 309Q419 395 156 368Q470 410 640 338Z"/>
+    <path fill="#366468" d="M0 309L45 343 76 346 113 381 269 416 72 399 0 372ZM640 322L607 358 584 353 536 391 403 421 565 407 640 385Z"/>
+    <path fill="#163844" d="M0 350Q80 465 324 480H0ZM640 372Q521 450 345 480H640Z"/>
+    <path fill="#286160" d="M0 410Q112 452 295 480H0ZM640 404Q564 467 345 480H640Z"/>
+    <path fill="url(#ripples)" opacity=".23" d="M0 383Q201 501 437 460Q551 442 640 392V480H0Z"/>
+    <use href="#wisp" transform="translate(74 98) rotate(22) scale(1.2)"/><use href="#wisp" transform="translate(556 79) rotate(-28) scale(.74)"/>
+    <use href="#wisp" transform="translate(602 249) rotate(18) scale(1.24)"/><use href="#wisp" transform="translate(33 318) rotate(-8) scale(.88)"/>
+    <use href="#wisp" transform="translate(443 423) rotate(19) scale(.85)"/><use href="#wisp" transform="translate(180 379) rotate(-30) scale(.7)"/>
+  </symbol>
+  <g id="half-lace" fill="none" stroke="currentColor" stroke-width="1">
+    <path d="M0 19Q53 19 82 9Q99 3 110 19Q95 11 84 17T35 20M73 13Q93 13 96 26Q96 32 91 29Q89 26 93 25"/>
+    <use href="#spark" x="68" y="12" fill="#ffc0d7" stroke="none"/>
+  </g>
+  <g id="pixel" fill="#ff99c1"><path d="M-2-10H2V-4H4V-2H10V2H4V4H2V10H-2V4H-4V2H-10V-2H-4V-4H-2Z"/><path fill="white" d="M-2-2H2V2H-2Z"/></g>
+</defs>
+</svg>
+<header>
+  <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#164748" d="M20 0 39 15 20 40 1 15Z"/><path fill="#64ceb3" d="M20 0 27 15 20 40 1 15Z"/><path fill="#b43860" d="M20 0 27 15 39 15Z"/><path fill="#f8f5ed" d="M20 0 13 15 20 40 18 15 27 15Z"/></svg>
+  <h1>Prismarine <i>Room studies</i></h1>
+  <p>Offline mockups · Shared selection and text · No game connection</p>
+</header>
+<div class="bar">
+<nav aria-label="Preview settings">
+  <div class="tabs" aria-label="Screen">
+    <button data-screen="list">Public rooms</button><button data-screen="create">Create public</button><button data-screen="private">Private room</button>
+  </div>
+  <div class="controls">
+    <label>View <select id="view"><option value="all">All four</option><option value="a">A · Moonlace</option><option value="b">B · Slipstream</option><option value="c">C · Lotus</option><option value="d">D · Starcade</option></select></label>
+    <label>Type <select id="type"><option value="">Original pairings</option><option value="a">A · Palatino / Candara</option><option value="b">B · Bahnschrift</option><option value="c">C · Segoe Print / Trebuchet</option><option value="d">D · Cascadia / Tahoma</option></select></label>
+    <label><input id="outline" type="checkbox"> Old size</label>
+    <label><input id="plain" type="checkbox"> Plain sky</label>
+    <label hidden><input id="zoom" type="checkbox"> 2×</label>
+  </div>
+</nav>
+</div>
+<main></main>
+<footer><span>Pick a title to isolate a frame. A–D switch styles · Esc returns · ↑↓ rooms · ←→ actions · Enter selects</span><span>640 × 480 logical pixels · Original stand-in scenery</span></footer>
+<template id="study">
+  <article>
+    <div class="caption"><button><b></b><strong></strong></button><span></span><span class="size"></span></div>
+    <div class="viewport">
+      <div class="scene">
+        <svg aria-hidden="true"><use href="#landscape"/></svg>
+        <div class="wordmark">Prismarine</div>
+        <div class="panel">
+          <svg class="trim lace" viewBox="0 0 220 38" color="#91e8db" aria-hidden="true">
+            <use href="#half-lace"/><use href="#half-lace" transform="translate(220 0) scale(-1 1)"/>
+            <circle cx="110" cy="17" r="13" fill="#10223c" stroke="#91e8db"/>
+            <path d="M113 9a9 9 0 1 0 5 11a8 8 0 0 1-5-11" fill="#ffc1d6"/><use href="#spark" fill="white" transform="translate(115 14) scale(.65)"/>
+          </svg>
+          <svg class="trim pendant" viewBox="0 0 112 34" aria-hidden="true">
+            <path d="M0 15Q33 15 56 25Q79 15 112 15M30 10Q56 20 82 10" fill="none" stroke="#83d2c6"/><path d="M56 9 62 19 56 30 50 19Z" fill="#172c46" stroke="#85ecdb"/><use href="#spark" x="56" y="19" fill="#ffb4cf"/>
+          </svg>
+          <svg class="trim flower" viewBox="0 0 96 65" aria-hidden="true">
+            <path d="M48 51Q15 63 2 41Q30 33 48 51Q64 26 94 39Q80 57 48 51" fill="#2a7272" stroke="#96ffdc"/>
+            <g fill="#d66c99" stroke="#ffe4ec" stroke-linejoin="round"><path d="M48 51Q20 49 18 15Q49 21 48 51Q46 22 79 13Q77 48 48 51"/><path fill="#ffa9c8" d="M48 51Q24 30 48 3Q70 28 48 51"/><path fill="#ffc5d6" d="M48 51Q21 54 10 28Q39 27 48 51Q56 27 86 27Q75 53 48 51"/></g>
+            <use href="#spark" x="14" y="9" fill="white"/><use href="#spark" x="69" y="54" fill="#ffcbdf"/>
+          </svg>
+          <svg class="trim water" viewBox="0 0 172 66" aria-hidden="true">
+            <g fill="none" stroke="#88ffdf" opacity=".32"><path d="M0 65Q63 62 74 35T119 17T172 0M19 65Q66 65 79 38T122 22T171 8M41 65Q73 61 84 42T125 28T170 16"/><ellipse cx="138" cy="49" rx="25" ry="7"/><ellipse cx="138" cy="49" rx="16" ry="4"/></g>
+            <path fill="#ffa7c5" d="M137 47Q124 46 126 39Q137 40 137 47M141 43Q140 35 151 32Q151 40 141 43"/>
+          </svg>
+          <svg class="trim stars" viewBox="0 0 74 27" aria-hidden="true"><use href="#pixel" x="39" y="12"/><use href="#pixel" transform="translate(13 16) scale(.6)"/><use href="#pixel" transform="translate(62 17) scale(.6)"/></svg>
+          <div class="head"><h2></h2><span class="count"></span></div>
+          <div class="directory">
+            <div class="columns grid"><span>Room</span><span>Player(s)</span><span>Version</span><span>Seats</span></div>
+            <div class="rows"><button class="track" aria-label="Scroll rooms"><span class="thumb"></span></button></div>
+            <div class="note"></div>
+            <div class="actions"><button class="action create">+ Create Room</button><button class="action refresh">Refresh</button><small></small></div>
+          </div>
+          <form hidden>
+            <p class="sub"></p>
+            <label><span class="label"><b></b><span></span></span><input class="name" maxlength="24" autocomplete="off" spellcheck="false"></label>
+            <label class="spectate"><input type="checkbox">Allow spectators</label>
+            <div class="note"></div>
+            <div class="actions"><button class="action hot"></button><button type="button" class="action back">Back</button></div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </article>
+</template>
+<script>
+const designs = [
+  ['a', 'Moonlace', 'Palatino Linotype + Candara'],
+  ['b', 'Slipstream', 'Bahnschrift'],
+  ['c', 'Lotus', 'Segoe Print + Trebuchet MS'],
+  ['d', 'Starcade', 'Cascadia Mono + Tahoma']
+];
+const rooms = [
+  ['After school sets', 'Nori'], ['Balance practice', 'Seafoam', true],
+  ['First to two', 'Yuzu', false, 'Kite'], ['Card experiments', 'Mica'],
+  ['Moonlit garden', 'RinRin', true, 'Sprout'], ['Learning Suika', 'Kite_2'],
+  ['New players welcome', 'Mallow'], ['Weekend bracket warmup', 'Rain', true, 'Twilight'],
+  ['One more game', 'Juniper', false, 'Poppy'], ['Long sets', 'Willow', true]
+];
+const main = document.querySelector('main');
+const setting = id => document.getElementById(id);
+const view = setting('view');
+const type = setting('type');
+const zoom = setting('zoom');
+const visible = 6;
+const fields = { create: { text: 'Evening practice', allow: true }, private: { text: 'Moonlit Garden', allow: false } };
+let screenId = 'list', cursor = 0, topRow = 0, action = '', message = '';
+
+for (const [id, title] of designs) {
+  const study = setting('study').content.firstElementChild.cloneNode(true);
+  const find = selector => study.querySelector(selector);
+  study.className = id;
+  find('.caption b').textContent = id.toUpperCase();
+  find('.caption strong').textContent = title;
+  find('.caption button').onclick = () => isolate(view.value === id ? 'all' : id);
+  const rows = find('.rows');
+  for (let index = 0; index < visible; index++) {
+    const row = document.createElement('button');
+    row.className = 'grid row';
+    row.onclick = () => {
+      if (cursor === topRow + index && !action) previewJoin();
+      else selectRoom(topRow + index);
+    };
+    rows.append(row);
+  }
+  rows.onwheel = event => {
+    if (!event.deltaY) return;
+    event.preventDefault();
+    scrollToRow(topRow + Math.sign(event.deltaY));
+  };
+  find('.track').onclick = event => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    scrollToRow(Math.round((event.clientY - rect.top) / rect.height * rooms.length - visible / 2));
+  };
+  find('.create').onclick = () => show('create');
+  find('.refresh').onclick = () => { message = 'Refreshed · No changes to the sample rooms.'; draw(); };
+  find('.back').onclick = () => show('list');
+  find('.name').oninput = event => {
+    fields[screenId].text = event.target.value;
+    message = '';
+    draw();
+  };
+  find('.spectate input').onchange = event => {
+    fields[screenId].allow = event.target.checked;
+    message = '';
+    draw();
+  };
+  find('form').onsubmit = event => {
+    event.preventDefault();
+    const name = fields[screenId].text;
+    if (screenId === 'private' && !name.trim()) message = 'Enter a room name.';
+    else if (/[^A-Za-z0-9 ._-]/.test(name)) message = 'Use letters, digits, spaces, dots, _ or -.';
+    else message = 'Preview only. No room was opened.';
+    draw();
+  };
+  main.append(study);
+}
+
+function isolate(id) {
+  view.value = id;
+  draw();
+  window.scrollTo(0, 0);
+}
+function show(id) {
+  screenId = id;
+  action = message = '';
+  draw();
+}
+function selectRoom(index) {
+  cursor = (index + rooms.length) % rooms.length;
+  topRow = Math.min(cursor, Math.max(topRow, cursor - visible + 1));
+  action = message = '';
+  draw();
+}
+function previewJoin() {
+  message = rooms[cursor][2] ? '' : 'Preview only. No connection was made.';
+  draw();
+}
+function scrollToRow(index) {
+  topRow = Math.max(0, Math.min(index, rooms.length - visible));
+  selectRoom(Math.max(topRow, Math.min(cursor, topRow + visible - 1)));
+}
+function directory(study) {
+  const find = selector => study.querySelector(selector);
+  find('h2').textContent = 'Public Rooms';
+  find('.count').textContent = `${rooms.length} rooms`;
+  study.querySelectorAll('.row').forEach((row, i) => {
+    const [name, player, patch, opponent] = rooms[topRow + i];
+    const selected = !action && cursor === i + topRow;
+    row.classList.toggle('selected', selected);
+    row.setAttribute('aria-pressed', selected);
+    row.innerHTML = `<span>${name}</span><span class="players"><span>${player}</span>${opponent ? `<i>VS</i><span>${opponent}</span>` : ''}</span>
+      <span class="${patch ? 'patch' : ''}">1.10c${patch ? ' + Balance' : ''}</span><span class="${opponent ? 'full' : ''}">${opponent ? '2/2' : '1/2'}</span>`;
+  });
+  const thumb = find('.thumb');
+  thumb.style.height = `${100 * visible / rooms.length}%`;
+  thumb.style.top = `${100 * topRow / rooms.length}%`;
+  const [name, player, patch, opponent] = rooms[cursor];
+  const hint = action === 'create' ? 'Host a match in the public list.' : action === 'refresh' ? 'Check for new rooms.' :
+    patch ? `${name} · Requires the balance patch.` : opponent ? `${name} · Watch ${player} VS ${opponent}` : `Join ${name}`;
+  find('.directory .note').textContent = message || hint;
+  find('.directory .note').classList.toggle('warn', !message && !action && !!patch);
+  for (const button of ['create', 'refresh']) find('.' + button).classList.toggle('hot', action === button);
+  find('.actions small').textContent = `${topRow + 1}–${topRow + visible} of ${rooms.length}`;
+}
+function form(study) {
+  const find = selector => study.querySelector(selector);
+  const priv = screenId === 'private';
+  const { text, allow } = fields[screenId];
+  find('h2').textContent = priv ? 'Private Room' : 'Create Public Room';
+  find('.count').textContent = '';
+  find('.sub').textContent = priv ? 'Use the same name as your opponent. Case matters.' : 'Your room title will appear in the public list.';
+  find('.label b').textContent = priv ? 'Room name' : 'Room title';
+  find('.label span').textContent = `${text.length} / 24`;
+  const input = find('.name');
+  if (input.value !== text) input.value = text;
+  input.placeholder = priv ? 'Enter a room name' : 'Untitled room';
+  find('.spectate input').checked = allow;
+  find('form .note').textContent = message || (priv ? allow ? 'If you host, others with the name can watch.' : 'If you host, only the two players can join.' :
+    allow ? 'Full rooms stay listed for spectators.' : 'Your room leaves the list when it fills.');
+  find('form .note').classList.toggle('warn', !!message);
+  find('form .hot').textContent = priv ? 'Join or Create' : 'Create Room';
+}
+function scale() {
+  for (const box of document.querySelectorAll('.viewport')) {
+    box.firstElementChild.style.transform = `scale(${box.getBoundingClientRect().width / 640})`;
+  }
+}
+function draw() {
+  const list = screenId === 'list';
+  const single = view.value !== 'all';
+  main.classList.toggle('single', single);
+  main.classList.toggle('large', single && zoom.checked);
+  main.classList.toggle('forms', !list);
+  main.classList.toggle('compare', setting('outline').checked);
+  main.classList.toggle('plain', setting('plain').checked);
+  zoom.parentElement.hidden = !single;
+  for (const tab of document.querySelectorAll('[data-screen]')) tab.setAttribute('aria-pressed', tab.dataset.screen === screenId);
+  for (const [id] of designs) {
+    const study = main.querySelector('.' + id);
+    study.hidden = single && view.value !== id;
+    if (study.hidden) continue;
+    const font = type.value || id;
+    study.querySelector('.panel').className = `panel type-${font}`;
+    study.querySelector('.caption span').textContent = designs.find(([key]) => key === font)[2];
+    study.querySelector('.size').textContent = list ? '480 × 272' : '332 × 216';
+    study.querySelector('.directory').hidden = !list;
+    study.querySelector('form').hidden = list;
+    if (list) directory(study); else form(study);
+  }
+  scale();
+}
+for (const tab of document.querySelectorAll('[data-screen]')) tab.onclick = () => show(tab.dataset.screen);
+view.onchange = () => isolate(view.value);
+for (const control of [type, setting('outline'), setting('plain'), zoom]) control.onchange = draw;
+window.addEventListener('resize', scale);
+document.addEventListener('keydown', event => {
+  const key = event.key;
+  if (event.target.matches('select') || event.altKey || event.metaKey) return;
+  if (event.target.matches('.name') && event.ctrlKey && key === 'Backspace') {
+    event.preventDefault();
+    event.target.value = '';
+    event.target.dispatchEvent(new Event('input'));
+    return;
+  }
+  if (event.ctrlKey) return;
+  if (key === 'Escape') {
+    if (screenId !== 'list') show('list');
+    else if (view.value !== 'all') isolate('all');
+    else selectRoom(cursor);
+    return;
+  }
+  if (event.target.matches('input')) return;
+  if (/^[a-d]$/i.test(key)) { isolate(key.toLowerCase()); return; }
+  if (screenId !== 'list') return;
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    event.preventDefault();
+    event.target.blur();
+    selectRoom(cursor + (action ? 0 : key === 'ArrowUp' ? -1 : 1));
+  } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    event.preventDefault();
+    event.target.blur();
+    action = action ? (action === 'create' ? 'refresh' : 'create') : key === 'ArrowLeft' ? 'create' : 'refresh';
+    message = '';
+    draw();
+  } else if (key === 'Enter' && !event.target.matches('button')) {
+    if (event.repeat) return;
+    if (action) main.querySelector(`article:not([hidden]) .${action}`).click();
+    else previewJoin();
+  }
+});
+draw();
+</script>
+</body>
+</html>
