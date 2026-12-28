@@ -29,6 +29,25 @@ nav { justify-content: space-between; padding: 9px 0 }
 .controls label { white-space: nowrap }
 select { border: 1px solid #bdc6be; background: transparent; padding: 5px 7px }
 input { accent-color: #116661 }
+/* The same colors drive the swatches and the game panels. */
+[data-palette="grove"] { --base: #08291e; --accent: #ffdb7c; --secondary: #ffadc1; --tint: #d6e4c8 }
+[data-palette="jade"] { --base: #042722; --accent: #52f6dd; --secondary: #ffda85; --tint: #bde8dc }
+[data-palette="plum"] { --base: #30162d; --accent: #ffaccf; --secondary: #90f5d8; --tint: #efd3e4 }
+[data-palette="lacquer"] { --base: #301513; --accent: #ff9976; --secondary: #ffe395; --tint: #f7d9c6 }
+[data-palette="iris"] { --base: #211c36; --accent: #cdbaff; --secondary: #7cf5ef; --tint: #dcd8f4 }
+[data-palette="navy"] { --base: #0a1932; --accent: #77ffde; --secondary: #ffaccb; --tint: #c0dadd }
+.palettes { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; width: 100%; font-size: 13px }
+.palettes button { padding: 7px 12px; display: flex; align-items: center; gap: 8px; background: var(--base); color: var(--accent); border-radius: 5px; font-weight: 600 }
+.palettes button::before { content: ''; width: 16px; height: 10px; background: linear-gradient(115deg, var(--accent) 46%, transparent 47% 53%, var(--secondary) 54%); border-radius: 2px }
+.palettes button[aria-pressed=true] { box-shadow: 0 0 0 2px #f6f4ed, 0 0 0 4px #176e60 }
+.palettes button:hover { color: white }
+.palettes label { margin-left: auto; cursor: pointer }
+@media (max-width: 960px) {
+  .palettes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: 12px }
+  .palettes button { padding: 8px 4px; justify-content: center; gap: 5px }
+  .palettes label { grid-column: 1 / -1; margin: 0 }
+}
+@media (max-width: 390px) { .palettes { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
 main { display: grid; grid-template-columns: repeat(2, minmax(0, 640px)); gap: 22px 24px; padding: 20px 0 }
 main.single { grid-template-columns: minmax(0, 640px); justify-content: center }
 main.large { grid-template-columns: minmax(0, 1280px) }
@@ -67,10 +86,22 @@ footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding
 .forms .scene::after { left: 88px; top: 118px; width: 464px; height: 276px }
 .compare .scene::after { content: '' }
 .panel {
-  --mint: #77ffde; --pink: #ffaccb; --soft: #c0dadd; --rule: #86ddd840;
+  --rule: color-mix(in srgb, var(--accent) 28%, transparent);
+  --line: color-mix(in srgb, var(--accent) 51%, transparent);
+  --wash: color-mix(in srgb, var(--accent) 12%, transparent);
+  --ink: color-mix(in srgb, var(--tint) 23%, white);
+  --shade: color-mix(in srgb, var(--base) 55%, black);
+  --raised: color-mix(in srgb, var(--accent) 15%, var(--base));
+  --focus: color-mix(in srgb, var(--accent) 18%, var(--base));
+  --edge-color: color-mix(in srgb, var(--accent) 70%, var(--base));
+  --petal: color-mix(in srgb, var(--secondary) 72%, var(--base));
+  --blush: color-mix(in srgb, var(--secondary) 30%, var(--base));
+  --glass: color-mix(in srgb, var(--base) 92%, transparent);
+  --light: color-mix(in srgb, var(--secondary) 62%, white);
+  color: var(--ink);
   position: absolute; left: 50%; top: 254px; transform: translate(-50%, -50%);
   width: 480px; height: 272px; padding: 12px 19px; isolation: isolate;
-  background: #0a1932ed; font: var(--body); filter: drop-shadow(0 6px 10px #010c2280);
+  background: var(--glass); font: var(--body); filter: drop-shadow(0 6px 10px #0006);
 }
 .forms .panel { width: 332px; height: 216px; padding: 12px 20px }
 .panel::before, .panel::after, .trim { position: absolute; pointer-events: none; z-index: -1 }
@@ -78,34 +109,34 @@ footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding
 .panel h2 { margin: 0; font: var(--title); text-transform: var(--case); letter-spacing: var(--spacing, 0) }
 .panel .head, .actions, .label { display: flex; align-items: center; justify-content: space-between }
 .head { height: 36px; border-bottom: 1px solid var(--rule) }
-.count { color: var(--mint) }
+.count { color: var(--accent) }
 .grid { display: grid; grid-template-columns: 32% 35% 24% 9%; align-items: center; text-align: left; padding: 0 8px; width: calc(100% - 7px) }
-.columns { height: 23px; color: var(--mint); font-size: 10px; letter-spacing: 1px; text-transform: uppercase }
+.columns { height: 23px; color: var(--accent); font-size: 10px; letter-spacing: 1px; text-transform: uppercase }
 .grid > :last-child { text-align: center }
 .rows { position: relative; height: 138px; touch-action: pan-y }
-.row { height: 23px; position: relative; border-bottom: 1px solid #bcecff12 }
+.row { height: 23px; position: relative; border-bottom: 1px solid #ffffff14 }
 .row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 4px }
-.row .players { color: #dfedf8; display: flex; align-items: center; gap: 5px; min-width: 0 }
+.row .players { color: var(--tint); display: flex; align-items: center; gap: 5px; min-width: 0 }
 .players span { overflow: hidden; text-overflow: ellipsis }
-.players i { color: var(--pink); font: bold italic 10px Georgia, serif }
-.row .patch, .row .full, .note.warn { color: var(--pink) }
-.row:hover:not(.selected) { background: #a5d9ff1c }
-.row.selected { background: #225967; color: var(--mint) }
+.players i { color: var(--secondary); font: bold italic 10px Georgia, serif }
+.row .patch, .row .full, .note.warn { color: var(--secondary) }
+.row:hover:not(.selected) { background: var(--wash) }
+.row.selected { background: var(--focus); color: var(--accent) }
 .row:focus-visible { outline-offset: -2px }
 .track { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; background: linear-gradient(90deg, transparent 3px, var(--rule) 3px 5px, transparent 5px) }
-.thumb { position: absolute; left: 3px; width: 2px; background: var(--mint) }
-.note { color: var(--soft); height: 29px; display: flex; align-items: center; white-space: nowrap }
+.thumb { position: absolute; left: 3px; width: 2px; background: var(--accent) }
+.note { color: var(--tint); height: 29px; display: flex; align-items: center; white-space: nowrap }
 .actions { gap: 8px; justify-content: flex-start }
-.actions small { margin-left: auto; color: var(--soft); font-size: 11px }
-.action { padding: 0 13px; height: 25px; background: #264864; color: white; border: 1px solid #489aab }
-.action:hover, .action.hot, .action:focus-visible { background: var(--mint); color: #092238; border-color: var(--mint) }
-.sub { margin: 0; color: var(--soft); line-height: 26px }
-.label { height: 20px; color: var(--mint) }
-.label span { color: var(--soft); font-size: 11px }
-.name { background: #041127d9; border: 1px solid var(--rule); border-bottom-color: var(--mint); height: 28px; width: 100%; padding: 0 8px; font-size: 13px; caret-color: var(--mint) }
-.name:focus { outline: 1px solid var(--mint) }
+.actions small { margin-left: auto; color: var(--tint); font-size: 11px }
+.action { padding: 0 13px; height: 25px; background: var(--raised); color: white; border: 1px solid var(--edge-color) }
+.action:hover, .action.hot, .action:focus-visible { background: var(--accent); color: var(--shade); border-color: var(--accent) }
+.sub { margin: 0; color: var(--tint); line-height: 26px }
+.label { height: 20px; color: var(--accent) }
+.label span { color: var(--tint); font-size: 11px }
+.name { background: var(--shade); border: 1px solid var(--rule); border-bottom-color: var(--accent); height: 28px; width: 100%; padding: 0 8px; font-size: 13px; caret-color: var(--accent) }
+.name:focus { outline: 1px solid var(--accent) }
 .spectate { display: flex; gap: 7px; align-items: center; height: 25px; padding-top: 5px; cursor: pointer }
-.spectate input { margin: 0; width: 14px; height: 14px; accent-color: var(--mint); cursor: pointer; color-scheme: dark }
+.spectate input { margin: 0; width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; color-scheme: dark }
 form .note { height: 29px; font-size: 11px }
 
 /* Type can be auditioned independently of the frame. */
@@ -121,69 +152,69 @@ form .note { height: 29px; font-size: 11px }
 .type-impact { --title: 21px/1 Impact, 'Arial Narrow', sans-serif; --case: uppercase; --spacing: 1px; --body: 12px/1.2 'Franklin Gothic Medium', Arial, sans-serif }
 
 /* A · Moonlace — an inset keyline with a moon clasp and pendant. */
-.a .panel { background: radial-gradient(ellipse at 100% 0, #482e51a6, transparent 60%), #0b1731eb; border-radius: 28px 4px; box-shadow: inset 0 0 0 1px #90eed9 }
-.a .panel::before { content: ''; inset: 5px; border: 1px solid #82cec080; border-radius: 23px 2px }
+.a .panel { background: radial-gradient(ellipse at 100% 0, var(--blush), transparent 56%), var(--glass); border-radius: 28px 4px; box-shadow: inset 0 0 0 1px var(--accent) }
+.a .panel::before { content: ''; inset: 5px; border: 1px solid var(--line); border-radius: 23px 2px }
 .a .lace { display: block; width: 220px; top: -19px; left: calc(50% - 110px); height: 38px }
 .a .pendant { display: block; width: 112px; bottom: -19px; left: calc(50% - 56px); height: 34px }
-.a .row.selected { background: linear-gradient(90deg, #286771, #22506899 80%, transparent); box-shadow: inset 0 1px #70eccc60, inset 0 -1px #70eccc60 }
-.a .row.selected::before { content: ''; position: absolute; left: -3px; width: 6px; height: 6px; transform: rotate(45deg); background: var(--pink); box-shadow: 0 0 7px #ff98bf }
-.a .action { border-radius: 11px 2px; border-color: #7cd8ce; background: #18344e }
-.a .action:is(:hover, .hot, :focus-visible) { background: var(--mint) }
-.a h2 { color: #fff1f7 }
+.a .row.selected { background: linear-gradient(90deg, var(--focus), var(--wash) 80%, transparent); box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line) }
+.a .row.selected::before { content: ''; position: absolute; left: -3px; width: 6px; height: 6px; transform: rotate(45deg); background: var(--secondary); box-shadow: 0 0 7px var(--secondary) }
+.a .action { border-radius: 11px 2px; border-color: var(--accent); background: var(--raised) }
+.a .action:is(:hover, .hot, :focus-visible) { background: var(--accent) }
+
 
 /* B · Slipstream — cut corners, angled rails and a reversed cursor. */
-.b .panel { --edge: polygon(0 0, calc(100% - 29px) 0, 100% 29px, 100% 100%, 16px 100%, 0 calc(100% - 16px)); clip-path: var(--edge); background: linear-gradient(130deg, #56ffdb, #4fbfc7 60%, #ff91b9) }
-.b .panel::before { content: ''; inset: 2px; clip-path: var(--edge); background: linear-gradient(105deg, #0a1932 65%, #142f4a) }
-.b .panel::after { content: ''; right: 0; bottom: 0; width: 68px; height: 7px; background: repeating-linear-gradient(-58deg, #ff96bd 0 4px, transparent 4px 7px) }
-.b .head { border-color: var(--mint); padding-right: 9px }
-.b h2 { text-shadow: 2px 2px #346582 }
-.b .row.selected { background: var(--mint); clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); color: #061d34 }
+.b .panel { --edge: polygon(0 0, calc(100% - 29px) 0, 100% 29px, 100% 100%, 16px 100%, 0 calc(100% - 16px)); clip-path: var(--edge); background: linear-gradient(130deg, var(--accent), var(--edge-color) 60%, var(--secondary)) }
+.b .panel::before { content: ''; inset: 2px; clip-path: var(--edge); background: linear-gradient(105deg, var(--base) 65%, var(--raised)) }
+.b .panel::after { content: ''; right: 0; bottom: 0; width: 68px; height: 7px; background: repeating-linear-gradient(-58deg, var(--secondary) 0 4px, transparent 4px 7px) }
+.b .head { border-color: var(--accent); padding-right: 9px }
+.b h2 { text-shadow: 2px 2px var(--raised) }
+.b .row.selected { background: var(--accent); clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%); color: var(--shade) }
 .b .selected :is(span, i) { color: inherit }
-.b .selected :is(.patch, i) { color: #76204e }
-.b .action { transform: skewX(-10deg); border: none; box-shadow: inset 0 -2px #6cdfd3 }
-.b .action.hot { box-shadow: inset 0 -3px #ff9fc5 }
 
-/* C · Lotus — ink-blue water, a floating blossom and curved ribbons. */
-.c .panel { --mint: #a0ffe8; border-radius: 22px; background: linear-gradient(160deg, #144354f5, #0b1e39ed 45%, #182541f5); box-shadow: inset 0 0 0 2px #b6f7e4, 0 0 0 3px #103547 }
+.b .action { transform: skewX(-10deg); border: none; box-shadow: inset 0 -2px var(--accent) }
+.b .action.hot { box-shadow: inset 0 -3px var(--secondary) }
+
+/* C · Lotus — a floating blossom and curved ribbons. */
+.c .panel { border-radius: 22px; background: linear-gradient(160deg, var(--raised), var(--glass) 45%, var(--base)); box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px var(--shade) }
 .c .flower { display: block; width: 96px; height: 65px; right: -27px; top: -34px }
 .c .water { display: block; width: 172px; height: 66px; right: 1px; bottom: 0 }
 .c .count { padding-right: 18px }
 .c .head { border: 0 }
-.c .columns { border-radius: 12px; background: #00152c80 }
+.c .columns { border-radius: 12px; background: var(--shade) }
 .c .row { border: none }
-.c .row.selected { background: #88ffe632; box-shadow: inset 0 0 0 1px #90e9ca99; border-radius: 12px }
+.c .row.selected { background: var(--focus); box-shadow: inset 0 0 0 1px var(--line); border-radius: 12px }
 .c .action, .c .name { border-radius: 15px }
-.c .action { background: #17374c; border-color: #9bcac8 }
-.c .action:is(:hover, .hot, :focus-visible) { background: #ffc2d7; border-color: #ffc2d7 }
+.c .action { background: var(--raised); border-color: var(--edge-color) }
+.c .action:is(:hover, .hot, :focus-visible) { background: var(--secondary); border-color: var(--secondary) }
 .c .actions small { margin-right: 108px }
 
 /* D · Starcade — two-tone stepped edges, sprite stars and a pixel cursor. */
-.d .panel { --mint: #71ffdc; --pink: #ff98c5; background: #111935f5; box-shadow: 0 -3px #87e9df, 0 3px #b578a9, -3px 0 #87e9df, 3px 0 #b578a9, 0 -6px #091027, -6px 0 #091027, 6px 0 #091027, 0 6px #091027, 3px 8px #091027 }
-.d .panel::before { content: ''; inset: 4px; border: 1px solid #67619a }
-.d .stars { display: block; right: 13px; top: -16px; width: 74px; height: 27px }
-.d .head { border-bottom: 2px dotted #6374a1 }
-.d h2 { text-shadow: 2px 2px #ab4d86 }
-.d .row:nth-child(odd) { background: #39386063 }
-.d .row.selected { background: #4f3560; box-shadow: inset 0 -1px #ff9fc4, inset 0 1px #ff9fc4; color: #fff }
-.d .row.selected::before { content: ''; position: absolute; left: -6px; width: 10px; height: 14px; background: var(--mint); clip-path: polygon(0 0,30% 0,30% 15%,60% 15%,60% 30%,80% 30%,80% 45%,100% 45%,100% 60%,80% 60%,80% 75%,60% 75%,60% 90%,30% 90%,30% 100%,0 100%) }
-.d .action { box-shadow: inset -2px -2px #0004, inset 2px 2px #fff3, 2px 2px #020821; border: 0; font-weight: bold }
+.d .panel { background: var(--glass); box-shadow: 0 -3px var(--accent), 0 3px var(--petal), -3px 0 var(--accent), 3px 0 var(--petal), 0 -6px var(--shade), -6px 0 var(--shade), 6px 0 var(--shade), 0 6px var(--shade), 3px 8px var(--shade) }
+.d .panel::before { content: ''; inset: 4px; border: 1px solid var(--line) }
+.d .stars { display: block; color: var(--secondary); right: 13px; top: -16px; width: 74px; height: 27px }
+.d .head { border-bottom: 2px dotted var(--line) }
+.d h2 { text-shadow: 2px 2px var(--petal) }
+.d .row:nth-child(odd) { background: var(--wash) }
+.d .row.selected { background: color-mix(in srgb, var(--secondary) 22%, var(--base)); box-shadow: inset 0 -1px var(--secondary), inset 0 1px var(--secondary); color: white }
+.d .row.selected::before { content: ''; position: absolute; left: -6px; width: 10px; height: 14px; background: var(--accent); clip-path: polygon(0 0,30% 0,30% 15%,60% 15%,60% 30%,80% 30%,80% 45%,100% 45%,100% 60%,80% 60%,80% 75%,60% 75%,60% 90%,30% 90%,30% 100%,0 100%) }
+.d .action { box-shadow: inset -2px -2px #0004, inset 2px 2px #fff3, 2px 2px var(--shade); border: 0; font-weight: bold }
 
 /* Keep the focus cues, but pare back the frame and remove the illustrations. */
 .simple .panel .trim, .simple .panel::after, .simple .panel::before { display: none }
 .simple .panel h2 { text-shadow: none }
-.simple .a .panel { background: #0b1731df; border-radius: 12px 0; box-shadow: inset 0 0 0 1px #a0e7db }
+.simple .a .panel { background: var(--glass); border-radius: 12px 0 }
 .simple .a .action { border-radius: 5px 0 }
 .simple .a .row.selected { box-shadow: none }
-.simple .b .panel { clip-path: none; background: #07182eeb; box-shadow: inset 0 2px #77ffde, inset 0 -2px #77ffde }
+.simple .b .panel { clip-path: none; background: var(--glass); box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent) }
 .simple .b .head { border-color: var(--rule); padding: 0 }
 .simple .b .row.selected { clip-path: none }
 .simple .b .action { transform: none; box-shadow: none }
-.simple .c .panel { border-radius: 12px; background: #092539e6; box-shadow: inset 0 0 0 1px #a0ffe8ab }
+.simple .c .panel { border-radius: 12px; background: var(--glass); box-shadow: inset 0 0 0 1px var(--edge-color) }
 .simple .c .columns { background: transparent }
 .simple .c .row.selected { box-shadow: none }
 .simple .c .count { padding: 0 }
 .simple .c .actions small { margin: 0 0 0 auto }
-.simple .d .panel { background: #101831f0; box-shadow: inset 0 0 0 2px #8dc9d1, 3px 3px #10132d }
+.simple .d .panel { box-shadow: inset 0 0 0 2px var(--edge-color), 3px 3px var(--shade) }
 .simple .d .head { border-bottom: 1px solid var(--rule) }
 .simple .d .row:not(.selected) { background: none }
 .simple .d .row.selected { box-shadow: none }
@@ -232,9 +263,9 @@ form .note { height: 29px; font-size: 11px }
   </symbol>
   <g id="half-lace" fill="none" stroke="currentColor" stroke-width="1">
     <path d="M0 19Q53 19 82 9Q99 3 110 19Q95 11 84 17T35 20M73 13Q93 13 96 26Q96 32 91 29Q89 26 93 25"/>
-    <use href="#spark" x="68" y="12" fill="#ffc0d7" stroke="none"/>
+    <use href="#spark" x="68" y="12" fill="var(--secondary)" stroke="none"/>
   </g>
-  <g id="pixel" fill="#ff99c1"><path d="M-2-10H2V-4H4V-2H10V2H4V4H2V10H-2V4H-4V2H-10V-2H-4V-4H-2Z"/><path fill="white" d="M-2-2H2V2H-2Z"/></g>
+  <g id="pixel" fill="currentColor"><path d="M-2-10H2V-4H4V-2H10V2H4V4H2V10H-2V4H-4V2H-10V-2H-4V-4H-2Z"/><path fill="white" d="M-2-2H2V2H-2Z"/></g>
 </defs>
 </svg>
 <header>
@@ -266,6 +297,15 @@ form .note { height: 29px; font-size: 11px }
     <label><input id="outline" type="checkbox"> Old size</label>
     <label hidden><input id="zoom" type="checkbox"> 2×</label>
   </div>
+  <div class="palettes" role="group" aria-label="Color palette">
+    <button data-palette="grove">Gilded Grove</button>
+    <button data-palette="jade">Jade Tide</button>
+    <button data-palette="plum">Plum Blossom</button>
+    <button data-palette="lacquer">Red Lacquer</button>
+    <button data-palette="iris">Night Iris</button>
+    <button data-palette="navy">Classic Navy</button>
+    <label><input id="compareColors" type="checkbox"> Compare palettes</label>
+  </div>
 </nav>
 </div>
 <main></main>
@@ -278,22 +318,22 @@ form .note { height: 29px; font-size: 11px }
         <svg aria-hidden="true"><use href="#landscape"/></svg>
         <div class="wordmark">Prismarine</div>
         <div class="panel">
-          <svg class="trim lace" viewBox="0 0 220 38" color="#91e8db" aria-hidden="true">
+          <svg class="trim lace" viewBox="0 0 220 38" color="var(--accent)" aria-hidden="true">
             <use href="#half-lace"/><use href="#half-lace" transform="translate(220 0) scale(-1 1)"/>
-            <circle cx="110" cy="17" r="13" fill="#10223c" stroke="#91e8db"/>
-            <path d="M113 9a9 9 0 1 0 5 11a8 8 0 0 1-5-11" fill="#ffc1d6"/><use href="#spark" fill="white" transform="translate(115 14) scale(.65)"/>
+            <circle cx="110" cy="17" r="13" fill="var(--base)" stroke="var(--accent)"/>
+            <path d="M113 9a9 9 0 1 0 5 11a8 8 0 0 1-5-11" fill="var(--secondary)"/><use href="#spark" fill="white" transform="translate(115 14) scale(.65)"/>
           </svg>
           <svg class="trim pendant" viewBox="0 0 112 34" aria-hidden="true">
-            <path d="M0 15Q33 15 56 25Q79 15 112 15M30 10Q56 20 82 10" fill="none" stroke="#83d2c6"/><path d="M56 9 62 19 56 30 50 19Z" fill="#172c46" stroke="#85ecdb"/><use href="#spark" x="56" y="19" fill="#ffb4cf"/>
+            <path d="M0 15Q33 15 56 25Q79 15 112 15M30 10Q56 20 82 10" fill="none" stroke="var(--accent)"/><path d="M56 9 62 19 56 30 50 19Z" fill="var(--base)" stroke="var(--accent)"/><use href="#spark" x="56" y="19" fill="var(--secondary)"/>
           </svg>
           <svg class="trim flower" viewBox="0 0 96 65" aria-hidden="true">
-            <path d="M48 51Q15 63 2 41Q30 33 48 51Q64 26 94 39Q80 57 48 51" fill="#2a7272" stroke="#96ffdc"/>
-            <g fill="#d66c99" stroke="#ffe4ec" stroke-linejoin="round"><path d="M48 51Q20 49 18 15Q49 21 48 51Q46 22 79 13Q77 48 48 51"/><path fill="#ffa9c8" d="M48 51Q24 30 48 3Q70 28 48 51"/><path fill="#ffc5d6" d="M48 51Q21 54 10 28Q39 27 48 51Q56 27 86 27Q75 53 48 51"/></g>
-            <use href="#spark" x="14" y="9" fill="white"/><use href="#spark" x="69" y="54" fill="#ffcbdf"/>
+            <path d="M48 51Q15 63 2 41Q30 33 48 51Q64 26 94 39Q80 57 48 51" fill="var(--edge-color)" stroke="var(--accent)"/>
+            <g fill="var(--petal)" stroke="var(--ink)" stroke-linejoin="round"><path d="M48 51Q20 49 18 15Q49 21 48 51Q46 22 79 13Q77 48 48 51"/><path fill="var(--secondary)" d="M48 51Q24 30 48 3Q70 28 48 51"/><path fill="var(--light)" d="M48 51Q21 54 10 28Q39 27 48 51Q56 27 86 27Q75 53 48 51"/></g>
+            <use href="#spark" x="14" y="9" fill="white"/><use href="#spark" x="69" y="54" fill="var(--light)"/>
           </svg>
           <svg class="trim water" viewBox="0 0 172 66" aria-hidden="true">
-            <g fill="none" stroke="#88ffdf" opacity=".32"><path d="M0 65Q63 62 74 35T119 17T172 0M19 65Q66 65 79 38T122 22T171 8M41 65Q73 61 84 42T125 28T170 16"/><ellipse cx="138" cy="49" rx="25" ry="7"/><ellipse cx="138" cy="49" rx="16" ry="4"/></g>
-            <path fill="#ffa7c5" d="M137 47Q124 46 126 39Q137 40 137 47M141 43Q140 35 151 32Q151 40 141 43"/>
+            <g fill="none" stroke="var(--accent)" opacity=".32"><path d="M0 65Q63 62 74 35T119 17T172 0M19 65Q66 65 79 38T122 22T171 8M41 65Q73 61 84 42T125 28T170 16"/><ellipse cx="138" cy="49" rx="25" ry="7"/><ellipse cx="138" cy="49" rx="16" ry="4"/></g>
+            <path fill="var(--secondary)" d="M137 47Q124 46 126 39Q137 40 137 47M141 43Q140 35 151 32Q151 40 141 43"/>
           </svg>
           <svg class="trim stars" viewBox="0 0 74 27" aria-hidden="true"><use href="#pixel" x="39" y="12"/><use href="#pixel" transform="translate(13 16) scale(.6)"/><use href="#pixel" transform="translate(62 17) scale(.6)"/></svg>
           <div class="head"><h2></h2><span class="count"></span></div>
@@ -362,13 +402,21 @@ const visible = 6;
 const fields = { create: { text: 'Evening practice', allow: true }, private: { text: 'Moonlit Garden', allow: false } };
 let screenId = 'list', cursor = 0, topRow = 0, action = '', message = '';
 
-for (const [id, title] of designs) {
+const palettes = [...document.querySelectorAll('.palettes button')];
+const compareColors = setting('compareColors');
+let palette = palettes[0].dataset.palette;
+
+function addStudy([id, title], swatch) {
   const study = setting('study').content.firstElementChild.cloneNode(true);
   const find = selector => study.querySelector(selector);
   study.className = id;
   find('.caption b').textContent = id.toUpperCase();
-  find('.caption strong').textContent = title;
-  find('.caption button').onclick = () => isolate(view.value === id ? 'all' : id);
+  find('.caption strong').textContent = swatch ? swatch.textContent : title;
+  if (swatch) study.dataset.palette = swatch.dataset.palette;
+  find('.caption button').onclick = () => {
+    if (swatch) choosePalette(swatch);
+    else isolate(view.value === id ? 'all' : id);
+  };
   const rows = find('.rows');
   for (let index = 0; index < visible; index++) {
     const row = document.createElement('button');
@@ -412,9 +460,31 @@ for (const [id, title] of designs) {
   main.append(study);
 }
 
+function rebuildGallery() {
+  main.replaceChildren();
+  if (compareColors.checked) {
+    const design = designs.find(([id]) => id === view.value) || designs[0];
+    view.value = design[0];
+    for (const swatch of palettes) addStudy(design, swatch);
+  } else {
+    for (const design of designs) addStudy(design);
+  }
+  draw();
+}
+function choosePalette(swatch) {
+  palette = swatch.dataset.palette;
+  if (compareColors.checked) {
+    compareColors.checked = false;
+    rebuildGallery();
+    window.scrollTo(0, 0);
+  } else draw();
+}
 function isolate(id) {
   view.value = id;
-  draw();
+  if (compareColors.checked) {
+    if (id === 'all') compareColors.checked = false;
+    rebuildGallery();
+  } else draw();
   window.scrollTo(0, 0);
 }
 function show(id) {
@@ -484,7 +554,9 @@ function scale() {
 }
 function draw() {
   const list = screenId === 'list';
-  const single = view.value !== 'all';
+  const single = !compareColors.checked && view.value !== 'all';
+  main.dataset.palette = palette;
+  for (const swatch of palettes) swatch.setAttribute('aria-pressed', !compareColors.checked && swatch.dataset.palette === palette);
   main.classList.toggle('single', single);
   main.classList.toggle('large', single && zoom.checked);
   main.classList.toggle('forms', !list);
@@ -496,8 +568,8 @@ function draw() {
   main.style.setProperty('--heading-width', `${titles[screenId].length * 12 - 2}px`);
   zoom.parentElement.hidden = !single;
   for (const tab of document.querySelectorAll('[data-screen]')) tab.setAttribute('aria-pressed', tab.dataset.screen === screenId);
-  for (const [id] of designs) {
-    const study = main.querySelector('.' + id);
+  for (const study of main.children) {
+    const id = study.className;
     study.hidden = single && view.value !== id;
     if (study.hidden) continue;
     const font = type.value || id;
@@ -513,6 +585,11 @@ function draw() {
 }
 for (const tab of document.querySelectorAll('[data-screen]')) tab.onclick = () => show(tab.dataset.screen);
 view.onchange = () => isolate(view.value);
+for (const swatch of palettes) swatch.onclick = () => choosePalette(swatch);
+compareColors.onchange = () => {
+  rebuildGallery();
+  window.scrollTo(0, 0);
+};
 for (const control of [type, setting('outline'), setting('simple'), setting('backdrop'), zoom]) control.onchange = draw;
 window.addEventListener('resize', scale);
 document.addEventListener('keydown', event => {
@@ -531,7 +608,7 @@ document.addEventListener('keydown', event => {
     else selectRoom(cursor);
     return;
   }
-  if (event.target.matches('input')) return;
+  if (event.target.matches('.name, .spectate input')) return;
   if (/^[a-d]$/i.test(key)) { isolate(key.toLowerCase()); return; }
   if (screenId !== 'list') return;
   if (key === 'ArrowUp' || key === 'ArrowDown') {
@@ -550,7 +627,7 @@ document.addEventListener('keydown', event => {
     else previewJoin();
   }
 });
-draw();
+rebuildGallery();
 </script>
 </body>
 </html>
