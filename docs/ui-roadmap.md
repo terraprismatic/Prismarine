@@ -7,11 +7,11 @@ current controls, see the [private trial guide](private-trial.md).
 leaving the game. A small community should be able to see where the activity
 is, even if players are using different versions. Casual play needs no account.
 
-**Baseline: `2ffdeecc-arena`.** The title prototype takes over menu input and
-draws an overlay. Its public browser requires a configured signaling server
-and shows compatible rooms only. Private invitations use codes in the launcher.
-Local native tests have played consecutive matches on one connection. Changing
-opponents without restarting TH19 is a separate, unproven transition.
+**UI preview on `feature/ingame-ui`.** The two choice menus use TH19’s VS
+selection background. Room forms and the directory use custom panels. Without
+a configured service, the directory shows labeled sample data. Named private
+rooms are local UI only; use launcher invitation codes to play. Local native
+tests have played consecutive matches on one connection, not switched opponents.
 
 ## Agreed player experience
 
@@ -52,7 +52,7 @@ Unchecked items describe work still to verify, even where a prototype exists.
 Each milestone ends with an observable test. No account, ranking service or
 spectator transport is required for the first playable menu.
 
-### UI-1 — Title entry and first submenu (next)
+### UI-1 — Title entry and first submenu
 
 - [x] Inspect title cursor movement, entry count, drawing and dispatch. Use a
   virtual row below Online VS Mode, keeping the eight stock dispatch slots
@@ -60,26 +60,29 @@ spectator transport is required for the first playable menu.
 - [x] Add Prismarine, Play Matches and the inactive View Replay entry. Separate
   local menu navigation from network availability. Preserve the old launcher
   path while this is experimental.
-- [ ] Verify physical keyboard and controller input, readability and stock
-  actions at 640×480 and 1280×960. The offline `--menu-test` passed at both
-  sizes with existing score data: all eight stock cursor positions, wraparound,
-  held confirm, inactive replay, cancel/re-entry and stock VS dispatch. A
-  config-only profile did not reach the test; check first-run behavior.
+- [x] Keep the virtual row highlighted during VS dispatch. Use a fixed heading,
+  centered choices, turquoise focus and dark idle text. Check the native screen
+  transition, inactive replay, held Shot, Charge/Bomb cancel and stock VS return
+  with `--menu-test` and client screenshots.
+- [ ] Check physical keyboard and controller mappings and full stock gameplay.
+  Check first-run behavior separately; the test uses existing score files.
 
 **Done when:** a player can enter and leave Prismarine repeatedly, then use a
 stock option normally. View Replay never starts a game or a network request.
 
-### UI-2 — Play Matches and named private rooms
+### UI-2 — Play Matches and named private rooms (next)
 
-- [ ] Add Public Rooms, Private Room and Quick Match. Explain unavailable
-  services rather than silently ignoring input. Keep networking off the menu's
-  input/render path. Cancel stale searches when navigating back.
+- [x] Add Public Rooms, Private Room and Quick Match with large choices, no
+  control legend and fixed warning placement. Keep remote work on the launcher.
+- [x] Add separate left-aligned public and private forms. Use a focused text
+  editor with case preserved, paste, deletion and Ctrl+Backspace to clear.
+  Remember only the last submitted private name locally. Validate instead of
+  silently truncating. Private submissions do not go over the network.
 - [ ] Let both players enter the same **case-sensitive** name. The first waits;
   the second joins. Resolve simultaneous arrivals at the service, not with
   separate client-side lookup and creation. Never publish private names.
-- [ ] Support keyboard typing, paste, Backspace and Ctrl+Backspace to clear.
-  Remember only the last private name locally. No recent-room history. Show
-  validation feedback rather than silently truncating or changing the name.
+- [ ] Confirm keyboard layouts, real clipboard paste, focus changes, mouse
+  and controller behavior with human input, not just scripted edits.
 - [ ] Distinguish room full, game/patch mismatch, Prismarine build mismatch,
   incompatible rules and connection failure. Show what to change. A named
   room is unlisted, not password-protected; retain code invites as a fallback.
@@ -92,14 +95,16 @@ cancellation followed by retry, and peers on mismatched builds.
 
 ### UI-3 — Public directory and casual Quick Match
 
-- [ ] Show **one shared, scrollable list** across game versions, including
-  incompatible rooms. Show host name, room title, version and availability.
-  Put secondary details and incompatibility reasons in a selected-room panel.
-  Make clear to hosts that their public display name and title will be visible.
-- [ ] Refresh every 5–10 seconds. Preserve selection by stable room ID, not row
-  number. Do not join a different room if the selected one moves or disappears.
-  Recheck availability and compatibility on join. Handle a room filling while
-  the player is looking at it.
+- [x] Show a scrollable directory with selection details, keyboard navigation,
+  clickable rows and room creation. Use a translucent navy panel, turquoise
+  accents, pink warnings and proportional Segoe UI text. Offline examples
+  demonstrate stock, patched and full rooms and cannot dispatch joins.
+- [x] Show incompatible listings in the live browser. Refresh every seven
+  seconds, follow the selected room by ID and recheck the advertisement
+  before connecting. Never turn a stale selection into a different join.
+- [ ] Advertise host names, occupancy and phase safely. These are examples
+  offline and unknown on live listings; currently only titles are public.
+  Distinguish a room filling from a network failure on a join race.
 - [ ] Show activity by version. Count **public rooms** unless the service really
   measures distinct online players. Distinguish stock 1.10c and balance patch
   revisions, not Steam versus standalone when those builds interoperate. A
@@ -179,11 +184,11 @@ Revisit each when its feature is built, rather than adding inactive controls now
 
 | Question | Working recommendation | Decide by |
 |---|---|---|
-| How much stock styling after the first submenu? | Prototype a custom, instant Play Matches screen with the same font. Compare readability and input speed before styling the rest. | UI-2 |
+
 | How should controllers enter names? | Start with physical keyboard and paste. Add an on-screen keyboard later if controller-only players need one. | After private trials |
 | What characters, whitespace and lengths are legal in names? | Define one client/server policy and test pasted text. Preserve case. | UI-2 |
 | How should casual rules and delay be chosen? | Begin with current trial rules and host delay; show settings before joining. Expand only when combinations are tested. | UI-2/3 |
-| Clickable room rows? | Prefer mouse support if scaled hit testing works reliably; keep complete keyboard/controller navigation. | UI-3 |
+| Mouse support beyond room panels? | Test scaled hit areas in fullscreen and borderless modes before extending to the native menus. | UI-3 |
 | How to display occupancy and phase? | Show `1/2` or `2/2` players, add `Selecting` or `Playing` when reported, and count viewers separately. Never show `5/2`. | UI-3 |
 | Can we show ping before joining? | Only label a real peer measurement as opponent ping. Show unknown until measured; server RTT is not peer RTT. | UI-3 |
 | What if Quick Match finds nobody? | Offer to host or keep searching. Resolve simultaneous searches without leaving two people waiting separately. | UI-3 |
