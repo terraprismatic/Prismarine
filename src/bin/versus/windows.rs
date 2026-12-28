@@ -861,11 +861,11 @@ fn lobby_marker(port: u16, token: u128) -> String {
     format!("title-lobby\noffline-host-single-auto\nlive={ticks}\nhuman\ndelay=0\nbridge={port},{token:032x}\n")
 }
 
-// A local-only smoke test: acknowledge heartbeats until TH19 has actually
-// submitted title text. Never create a room or accept a matchmaking action.
+// Local smoke test. Directory and form actions get the same offline response
+// as a launch without a signaling URL. Never make a room or contact a peer.
 async fn menu_test() -> Result<()> {
     use prismarine_netplay::trial::{read, send};
-    use prismarine_th19::bridge::{LobbyAction, LobbyReply};
+    use prismarine_th19::bridge::{LOBBY_VERSION, LobbyAction, LobbyReply};
     let setup = Setup::read(&game_folder(), true)?;
     if setup.steam.is_some() {
         return Err("Use a standalone installation for --menu-test".into());
@@ -879,16 +879,21 @@ async fn menu_test() -> Result<()> {
     let result: Result<()> = async {
         setup.launch(&marker, None, false, &mut started).await?;
         let (mut stream, addr) = tokio::time::timeout(Duration::from_secs(30), listener.accept()).await??;
-        if !addr.ip().is_loopback() || read::<(u32, u128)>(&mut stream).await? != (3, token) {
+        if !addr.ip().is_loopback() || read::<(u32, u128)>(&mut stream).await? != (LOBBY_VERSION, token) {
             return Err("Unexpected title client".into());
         }
-        send(&mut stream, &(3u32, token)).await?;
-        for _ in 0..30 {
-            if read::<LobbyAction>(&mut stream).await? != LobbyAction::Ping {
-                return Err("Unexpected manual menu action".into());
+        send(&mut stream, &(LOBBY_VERSION, token)).await?;
+        for _ in 0..60 {
+            match read::<LobbyAction>(&mut stream).await? {
+                LobbyAction::Ping => (),
+                LobbyAction::Browse | LobbyAction::Queue | LobbyAction::Host(_) => {
+                    send(&mut stream, &LobbyReply::Offline).await?;
+                    continue;
+                }
+                _ => return Err("Unexpected manual menu action".into()),
             }
             let log = fs::read_to_string(setup.game.join(HOST))?;
-            if ["title_draw", "lobby_draw", "title_test_complete"].iter().all(|event| {
+            if ["title_draw", "lobby_draw", "hud_surface_draw", "title_test_complete"].iter().all(|event| {
                 log.lines().any(|line| serde_json::from_str::<serde_json::Value>(line)
                     .is_ok_and(|row| row["event"] == *event))
             }) {

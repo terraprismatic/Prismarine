@@ -73,11 +73,11 @@ fn lobby_exchange(action: crate::bridge::LobbyAction) -> Result<crate::bridge::L
     LOBBY.with_borrow_mut(|slot| {
         if slot.is_none() {
             let (port, token) = settings.bridge.ok_or("missing menu endpoint")?;
-            *slot = Some(Wire::connect(None, port, token)?);
+            *slot = Some(Wire::lobby(port, token)?);
         }
         let wire = slot.as_mut().ok_or("missing menu connection")?;
         wire.send(&action)?;
-        let reply = wire.receive::<LobbyReply>()?;
+        let reply = wire.lobby_reply()?;
         match reply {
             LobbyReply::Ready { seat, delay, port, token } => {
                 if seat > 1 || delay > prismarine_rollback::MAX_DELAY || port == 0 {

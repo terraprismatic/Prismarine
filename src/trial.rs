@@ -975,8 +975,19 @@ async fn read_with_timeout<T: DeserializeOwned>(
     .map_err(|_| "Local game stopped responding")?
 }
 pub async fn send(stream: &mut TcpStream, value: &impl Serialize) -> Result<()> {
+    send_bounded(stream, value, LIMIT).await
+}
+
+pub async fn send_directory(
+    stream: &mut TcpStream,
+    value: &prismarine_th19::bridge::LobbyReply,
+) -> Result<()> {
+    send_bounded(stream, value, prismarine_th19::bridge::DIRECTORY_LIMIT).await
+}
+
+async fn send_bounded(stream: &mut TcpStream, value: &impl Serialize, limit: usize) -> Result<()> {
     let data = bincode::DefaultOptions::new()
-        .with_limit(LIMIT as u64)
+        .with_limit(limit as u64)
         .serialize(value)?;
     let mut packet = Vec::with_capacity(2 + data.len());
     packet.extend((data.len() as u16).to_le_bytes());

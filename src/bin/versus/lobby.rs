@@ -1,13 +1,15 @@
 use super::*;
 use prismarine_netplay::{
+    compatibility::identify,
     lobby::{Entry, Listing, RoomPlan, valid_name},
     rooms::{self, ConnectedRoom, Invite},
-    trial::{read, send},
+    trial::{read, send, send_directory},
 };
 use prismarine_th19::{
-    bridge::{LobbyAction, LobbyReply, ROUND_LIMIT},
+    bridge::{LOBBY_VERSION, LobbyAction, LobbyReply, ROUND_LIMIT, RoomSummary},
     versus::Rules,
 };
+use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
 struct Config {
@@ -73,15 +75,63 @@ fn menu_title(title: &str) -> bool {
     title.is_ascii() && valid_name(title)
 }
 
-fn compatible_entries(entries: Vec<Entry>, manifest: &Manifest) -> Vec<Entry> {
+fn room_id(entry: &Entry) -> u64 {
+    let digest = Sha256::digest(entry.code.to_ascii_lowercase().as_bytes());
+    u64::from_le_bytes(digest[..8].try_into().expect("eight digest bytes"))
+}
+
+fn blocked(listing: &Listing, manifest: &Manifest) -> Option<&'static str> {
+    if listing.rules != Rules::default() {
+        Some("Choose a room with default rules")
+    } else if listing.balance != manifest.balance_label() {
+        Some("Match the room's balance patch")
+    } else if !listing.compatible(manifest) {
+        Some("Match the room's game build and files")
+    } else {
+        None
+    }
+}
+
+fn summaries(entries: &[Entry], manifest: &Manifest) -> Vec<RoomSummary> {
+    let ids: Vec<_> = entries.iter().map(room_id).collect();
     entries
-        .into_iter()
-        .filter(|entry| {
-            menu_title(&entry.listing.name)
-                && entry.listing.rules == Rules::default()
-                && entry.listing.compatible(manifest)
+        .iter()
+        .zip(ids.iter().copied())
+        .map(|(entry, id)| {
+            let listing = &entry.listing;
+            let version = identify(listing.executable)
+                .map_or("Unknown", |build| build.version.trim_start_matches('v'));
+            let patch = match listing.balance.as_str() {
+                "Th19Balance" => " + Balance",
+                "Th19BalanceTest" => " + Balance Test",
+                "Patched" => " + Patched",
+                _ => "",
+            };
+            let blocked = if ids.iter().filter(|&&other| other == id).count() > 1 {
+                Some("Refresh and choose another room")
+            } else {
+                blocked(listing, manifest)
+            };
+            RoomSummary {
+                id,
+                title: listing.name.clone(),
+                version: format!("{version}{patch}"),
+                blocked: blocked.map(str::to_owned),
+            }
         })
         .collect()
+}
+
+fn compatible_entry<'a>(entries: &'a [Entry], id: u64, manifest: &Manifest) -> Option<&'a Entry> {
+    let mut matches = entries.iter().filter(|entry| room_id(entry) == id);
+    let entry = matches.next()?;
+    (matches.next().is_none() && blocked(&entry.listing, manifest).is_none()).then_some(entry)
+}
+
+fn fresh_entry<'a>(entries: &'a [Entry], selected: &Entry, manifest: &Manifest) -> Option<&'a Entry> {
+    compatible_entry(entries, room_id(selected), manifest).filter(|entry| {
+        entry.code.eq_ignore_ascii_case(&selected.code) && entry.listing == selected.listing
+    })
 }
 
 impl Config {
@@ -105,17 +155,26 @@ impl Config {
     async fn run(&self, work: Work, mut stop: oneshot::Receiver<()>) -> Result<Finished> {
         let plan = match work {
             Work::Host(title) => self.host(title),
-            Work::Join(entry) => self.join(entry)?,
+            Work::Join(selected) => {
+                let entries = tokio::select! {
+                    biased;
+                    _ = &mut stop => return Err(rooms::RoomError::Cancelled.into()),
+                    result = rooms::browse(&self.url) => result?,
+                };
+                let entry = fresh_entry(&entries, &selected, &self.manifest)
+                    .ok_or("The public room changed or is no longer joinable. Refresh the directory.")?;
+                self.join(entry.clone())?
+            }
             Work::Browse | Work::Queue => {
                 let entries = tokio::select! {
                     biased;
                     _ = &mut stop => return Err(rooms::RoomError::Cancelled.into()),
-                    result = rooms::browse(&self.url) => compatible_entries(result?, &self.manifest),
+                    result = rooms::browse(&self.url) => result?,
                 };
                 if matches!(work, Work::Browse) {
                     return Ok(Finished::Rooms(entries));
                 }
-                match entries.into_iter().next() {
+                match entries.into_iter().find(|entry| blocked(&entry.listing, &self.manifest).is_none()) {
                     Some(entry) => self.join(entry)?,
                     None => self.host("Quick Match".into()),
                 }
@@ -183,7 +242,7 @@ pub(super) async fn serve(
             }
             stream.set_nodelay(true)?;
             let hello: (u32, u128) = read(&mut stream).await?;
-            if hello != (3, token) {
+            if hello != (LOBBY_VERSION, token) {
                 return Err("Wrong lobby token or protocol".into());
             }
             send(&mut stream, &hello).await?;
@@ -239,12 +298,7 @@ pub(super) async fn serve(
                         ));
                     }
                     Ok(Ok(Finished::Rooms(found))) => {
-                        state = LobbyReply::Rooms(
-                            found
-                                .iter()
-                                .map(|entry| entry.listing.name.clone())
-                                .collect(),
-                        );
+                        state = LobbyReply::Rooms(summaries(&found, manifest));
                         entries = found;
                         job = None;
                     }
@@ -255,17 +309,22 @@ pub(super) async fn serve(
                 }
             }
             LobbyAction::Poll => {}
-            _ if config.is_none() => state = LobbyReply::Failed,
+            _ if config.is_none() => state = LobbyReply::Offline,
             action => {
                 let config = config.as_ref().expect("configured lobby");
                 let work = match action {
                     LobbyAction::Browse => Some(Work::Browse),
                     LobbyAction::Host(title) if menu_title(&title) => Some(Work::Host(title)),
-                    LobbyAction::Join(index) => entries.get(index).cloned().map(Work::Join),
+                    LobbyAction::Join(id) => {
+                        compatible_entry(&entries, id, manifest).cloned().map(Work::Join)
+                    }
                     LobbyAction::Queue => Some(Work::Queue),
                     _ => None,
                 };
                 if let Some(work) = work {
+                    if !matches!(work, Work::Join(_)) {
+                        entries.clear();
+                    }
                     job = Some(Job::start(config.clone(), work));
                     state = LobbyReply::Waiting;
                 } else {
@@ -276,7 +335,7 @@ pub(super) async fn serve(
         tokio::select! {
             biased;
             _ = &mut *cancel => return Err(rooms::RoomError::Cancelled.into()),
-            result = send(&mut stream, &state) => result?,
+            result = send_directory(&mut stream, &state) => result?,
         }
     }
 }
@@ -311,8 +370,8 @@ mod tests {
     async fn client(addr: SocketAddr, token: u128) -> Result<TcpStream> {
         let mut stream = TcpStream::connect(addr).await?;
         stream.set_nodelay(true)?;
-        send(&mut stream, &(3u32, token)).await?;
-        assert_eq!(read::<(u32, u128)>(&mut stream).await?, (3, token));
+        send(&mut stream, &(LOBBY_VERSION, token)).await?;
+        assert_eq!(read::<(u32, u128)>(&mut stream).await?, (LOBBY_VERSION, token));
         Ok(stream)
     }
 
@@ -421,14 +480,23 @@ mod tests {
                 request(&mut guest, LobbyAction::Browse).await?,
                 LobbyReply::Waiting
             );
+            let LobbyReply::Rooms(rooms) = poll_until_not_waiting(&mut guest).await? else {
+                panic!("expected the public directory");
+            };
+            let [room] = rooms.as_slice() else {
+                panic!("expected one room, got {rooms:?}");
+            };
+            assert_eq!(room.title, title);
+            assert_eq!(room.version, "1.10c");
+            assert_eq!(room.blocked, None);
             assert_eq!(
-                poll_until_not_waiting(&mut guest).await?,
-                LobbyReply::Rooms(vec![title.into()])
+                request(&mut guest, LobbyAction::Join(room.id ^ 1)).await?,
+                LobbyReply::Failed
             );
             let join = if queue {
                 LobbyAction::Queue
             } else {
-                LobbyAction::Join(0)
+                LobbyAction::Join(room.id)
             };
             assert_eq!(request(&mut guest, join).await?, LobbyReply::Waiting);
             tokio::try_join!(
@@ -499,8 +567,8 @@ mod tests {
                 LobbyAction::Join(0),
                 LobbyAction::Queue,
             ] {
-                assert_eq!(request(&mut stream, action).await?, LobbyReply::Failed);
-                assert_eq!(request(&mut stream, LobbyAction::Poll).await?, LobbyReply::Failed);
+                assert_eq!(request(&mut stream, action).await?, LobbyReply::Offline);
+                assert_eq!(request(&mut stream, LobbyAction::Poll).await?, LobbyReply::Offline);
                 assert_eq!(request(&mut stream, LobbyAction::Ping).await?, LobbyReply::Idle);
                 assert_eq!(request(&mut stream, LobbyAction::Cancel).await?, LobbyReply::Idle);
                 assert_eq!(request(&mut stream, LobbyAction::Poll).await?, LobbyReply::Idle);
@@ -516,6 +584,104 @@ mod tests {
             tokio::try_join!(launcher, adapter)
         })
         .await??;
+        Ok(())
+    }
+
+    fn entry(id: usize, title: &str, manifest: &Manifest) -> Entry {
+        Entry {
+            code: format!("{id:032x}"),
+            listing: Listing::new(title.into(), manifest, Rules::default()),
+        }
+    }
+
+    #[test]
+    fn directory_includes_incompatible_listings_with_reasons() {
+        let install = manifest();
+        let stock = entry(1, "Café", &install);
+        let mut balance = entry(2, "Balance Room", &install);
+        balance.listing.balance = "Th19Balance".into();
+        let mut other_install = install.clone();
+        other_install.game_data = Fingerprint([4; 32]);
+        let files = entry(3, "Other Files", &other_install);
+        let mut rules = entry(4, "Other Rules", &install);
+        rules.listing.rules.wins = 1;
+        let entries = [stock, balance, files, rules];
+        assert!(entries.iter().all(|entry| entry.listing.valid()));
+
+        let rooms = summaries(&entries, &install);
+        assert_eq!(rooms.len(), entries.len());
+        assert_eq!(rooms[0].title, "Café");
+        assert_eq!(rooms[0].version, "1.10c");
+        assert_eq!(rooms[1].version, "1.10c + Balance");
+        assert_eq!(rooms[0].blocked, None);
+        for (room, reason) in rooms[1..].iter().zip([
+            "Match the room's balance patch",
+            "Match the room's game build and files",
+            "Choose a room with default rules",
+        ]) {
+            assert_eq!(room.blocked.as_deref(), Some(reason));
+            assert!(compatible_entry(&entries, room.id, &install).is_none());
+        }
+    }
+
+    #[test]
+    fn room_lookup_rejects_stale_and_ambiguous_selections() {
+        let install = manifest();
+        let selected = entry(10, "Same Title", &install);
+        let other = entry(11, "Same Title", &install);
+        let id = room_id(&selected);
+        let entries = [other.clone(), selected.clone()];
+        assert_eq!(
+            compatible_entry(&entries, id, &install).unwrap().code,
+            selected.code
+        );
+        assert!(fresh_entry(&entries, &selected, &install).is_some());
+        assert!(fresh_entry(&[other], &selected, &install).is_none());
+
+        let changed = entry(10, "Renamed", &install);
+        assert!(fresh_entry(&[changed], &selected, &install).is_none());
+
+        let mut duplicate = selected.clone();
+        duplicate.code.make_ascii_uppercase();
+        let ambiguous = [selected.clone(), duplicate];
+        assert!(fresh_entry(&ambiguous, &selected, &install).is_none());
+        assert!(
+            summaries(&ambiguous, &install)
+                .iter()
+                .all(|room| room.blocked.is_some())
+        );
+    }
+
+    #[tokio::test]
+    async fn full_directory_fits_launcher_local_frame() -> Result<()> {
+        let install = manifest();
+        let title = "𐐀".repeat(24);
+        let entries: Vec<_> = (0..prismarine_netplay::lobby::LIMIT)
+            .map(|id| {
+                let mut entry = entry(id, &title, &install);
+                entry.listing.balance = "Th19BalanceTest".into();
+                entry
+            })
+            .collect();
+        assert!(entries.iter().all(|entry| entry.listing.valid()));
+        let reply = LobbyReply::Rooms(summaries(&entries, &install));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = async {
+            let (mut stream, _) = listener.accept().await?;
+            send_directory(&mut stream, &reply).await
+        };
+        let client = async {
+            use bincode::Options;
+            let mut stream = TcpStream::connect(addr).await?;
+            let len = stream.read_u16_le().await? as usize;
+            assert!(len <= prismarine_th19::bridge::DIRECTORY_LIMIT);
+            let mut bytes = vec![0; len];
+            stream.read_exact(&mut bytes).await?;
+            assert_eq!(bincode::DefaultOptions::new().deserialize::<LobbyReply>(&bytes)?, reply);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        timeout(Duration::from_secs(5), async { tokio::try_join!(server, client) }).await??;
         Ok(())
     }
 

@@ -7,26 +7,39 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 12;
 
 // Separate loopback connection, closed before the gameplay bridge opens.
+// Schema 5 uses stable room IDs and carries up to 256 UTF-8 room summaries.
+pub const LOBBY_VERSION: u32 = 5;
+pub const DIRECTORY_LIMIT: usize = 48 * 1024;
+const _: () = assert!(DIRECTORY_LIMIT <= u16::MAX as usize);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LobbyAction {
     Ping,
     Poll,
     Browse,
     Host(String),
-    Join(usize),
+    Join(u64),
     Queue,
     Cancel,
     Quit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoomSummary {
+    pub id: u64,
+    pub title: String,
+    pub version: String,
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LobbyReply {
     Idle,
-    Rooms(Vec<String>),
+    Rooms(Vec<RoomSummary>),
     Waiting,
     Failed,
     Ready { seat: u8, delay: u8, port: u16, token: u128 },
     Exit,
+    Offline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

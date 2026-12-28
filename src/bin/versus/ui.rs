@@ -346,9 +346,9 @@ impl Launcher {
                 self.start(Mode::Menu(self.delay));
             }
             let info = if lobby::signal_url().is_some() {
-                "Host or join named public rooms in TH19. Room listings are public; direct play shares your network address with your opponent."
+                "Browse public rooms or try Quick Match in TH19. Private names are a preview only."
             } else {
-                "TH19 can launch offline. Online rooms are unavailable without PRISMARINE_SIGNAL_URL."
+                "Offline preview: try the menus and sample rooms in TH19. No matches will start."
             };
             ui.colored_label(SUB, info);
         });
