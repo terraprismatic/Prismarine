@@ -14,7 +14,9 @@ use std::{
 };
 
 const SHOT: u8 = 1;
+const CHARGE: u8 = 2;
 const BOMB: u8 = 4;
+const BACK: u8 = CHARGE | BOMB;
 const UP: u8 = 16;
 const DOWN: u8 = 32;
 const LEFT: u8 = 64;
@@ -108,23 +110,39 @@ struct Menu {
     screen: Screen,
     selected: bool,
     swallow: bool,
+    transition: Option<(Transition, u16)>,
     held: Option<u8>,
     next_poll: Option<Instant>,
     notice: Option<&'static str>,
 }
 
-// The embedded menu starts at +2c. During fades TH19 disables entries;
-// never intercept a partial table or a different priority-11 screen.
-fn title_cursor(base: usize) -> Option<u32> {
+#[derive(Clone, Copy)]
+enum Transition {
+    Enter,
+    Leave,
+}
+
+#[derive(Clone, Copy)]
+enum NativeScreen {
+    Title { cursor: u32, address: usize },
+    Matchup,
+}
+
+fn native_screen(base: usize) -> Option<NativeScreen> {
     let read = |addr| word(&LocalMemory, addr);
     let app = read(base + layout::APP_ROOT)? as usize;
     let (_, _, menu) = update_tasks(&LocalMemory, app)?
         .into_iter()
         .find(|t| t.0 == 11)?;
-    if read(menu + 0x18)? != 1 || read(menu + 0x34)? != 8 || read(menu + 0x100)? != 0 {
-        return None;
+    match (read(menu + 0x18)?, read(menu + 0x34)?) {
+        (1, 8) if read(menu + 0x100)? == 0 => {
+            let address = menu + 0x2c;
+            let cursor = read(address).filter(|&cursor| cursor < 8)?;
+            Some(NativeScreen::Title { cursor, address })
+        }
+        (9, 5) => Some(NativeScreen::Matchup),
+        _ => None,
     }
-    read(menu + 0x2c).filter(|&cursor| cursor < 8)
 }
 
 impl Menu {
@@ -138,10 +156,10 @@ impl Menu {
             self.selected = false;
         }
         if self.swallow {
-            self.swallow = sample & (UP | DOWN | SHOT | BOMB) != 0;
+            self.swallow = sample & (UP | DOWN | SHOT | BACK) != 0;
             return true;
         }
-        if sample & (SHOT | BOMB) != 0 {
+        if sample & (SHOT | BACK) != 0 {
             return self.selected;
         }
         let direction = (sample & !self.held.unwrap_or(sample) | repeat) & (UP | DOWN);
@@ -176,7 +194,7 @@ impl Menu {
                 None
             }
             Screen::Home(cursor) => {
-                if pressed & BOMB != 0 {
+                if pressed & BACK != 0 {
                     self.screen = Screen::Title;
                 } else if pressed & SHOT != 0 {
                     if *cursor == 0 {
@@ -188,7 +206,7 @@ impl Menu {
                 None
             }
             Screen::Main(cursor) => {
-                if pressed & BOMB != 0 {
+                if pressed & BACK != 0 {
                     self.screen = Screen::Home(0);
                     None
                 } else if pressed & SHOT != 0 {
@@ -210,7 +228,7 @@ impl Menu {
                 }
             }
             Screen::Edit(title) => {
-                if pressed & BOMB != 0 {
+                if pressed & BACK != 0 {
                     self.screen = Screen::Main(1);
                     None
                 } else if pressed & SHOT != 0 {
@@ -226,7 +244,7 @@ impl Menu {
                 }
             }
             Screen::Rooms { names, cursor } => {
-                if pressed & BOMB != 0 {
+                if pressed & BACK != 0 {
                     self.screen = Screen::Main(2);
                     None
                 } else if pressed & SHOT != 0 {
@@ -243,7 +261,7 @@ impl Menu {
                     None
                 }
             }
-            Screen::Waiting if pressed & (BOMB | SHOT) != 0 => Some(LobbyAction::Cancel),
+            Screen::Waiting if pressed & (BACK | SHOT) != 0 => Some(LobbyAction::Cancel),
             _ => None,
         };
         (true, action)
@@ -286,23 +304,24 @@ impl Menu {
         match &self.screen {
             Screen::Title => return Vec::new(),
             Screen::Home(cursor) => {
+                lines[0] = "Prismarine".into();
                 for (i, label) in HOME.iter().enumerate() {
                     lines.push(choice(i == *cursor, label));
                 }
-                lines.push("Up/Down: select   Shot: confirm   Bomb: back".into());
+                lines.push("Up/Down: move   Shot: OK   X/Charge or Bomb: back".into());
                 return lines;
             }
             Screen::Main(cursor) => {
                 for (i, label) in MAIN.iter().enumerate() {
                     lines.push(choice(i == *cursor, label));
                 }
-                lines.push("Up/Down: select   Shot: confirm   Bomb: back".into());
+                lines.push("Up/Down: move   Shot: OK   X/Charge or Bomb: back".into());
             }
             Screen::Edit(title) => lines.extend([
                 "Host a named public room".into(),
                 title.display(),
                 "Left/Right: cursor   Up/Down: change letter".into(),
-                "Shot: publish room   Bomb: back".into(),
+                "Shot: publish room   X/Charge or Bomb: back".into(),
             ]),
             Screen::Rooms { names, cursor } => {
                 lines.push("Compatible public rooms".into());
@@ -318,11 +337,11 @@ impl Menu {
                 }
                 lines.push(choice(*cursor == names.len(), "Refresh"));
                 lines.push(choice(*cursor == names.len() + 1, "Back"));
-                lines.push("Up/Down: select   Shot: confirm   Bomb: back".into());
+                lines.push("Up/Down: move   Shot: OK   X/Charge or Bomb: back".into());
             }
             Screen::Waiting => lines.extend([
                 "Waiting for an opponent...".into(),
-                "> Cancel (Shot or Bomb)".into(),
+                "> Cancel (X/Charge or Bomb)".into(),
             ]),
             Screen::Closed => return Vec::new(),
         }
@@ -359,20 +378,66 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
         }
         PING.set(Some(Instant::now()));
     }
-    let cursor = title_cursor(base);
-    if TEST.load(std::sync::atomic::Ordering::Relaxed) {
-        smoke_poll(base, cursor)?;
-    }
-    let Some(cursor) = cursor else {
-        hud::title(None);
-        MENU.with_borrow_mut(|menu| {
-            if menu.held.is_some() {
-                *menu = Menu::default();
+    let native = native_screen(base);
+    let transition = MENU.with_borrow(|m| m.transition);
+    let inside = MENU.with_borrow(|m| !matches!(m.screen, Screen::Title));
+    let mut arrived = false;
+    let cursor = match (transition, native) {
+        (Some((Transition::Enter, _)), Some(NativeScreen::Matchup)) => {
+            MENU.with_borrow_mut(|m| m.transition = None);
+            arrived = true;
+            2
+        }
+        (Some((Transition::Leave, _)), Some(NativeScreen::Title { address, .. })) => {
+            // SAFETY: the live priority-11 title task has eight enabled rows.
+            // Restore the stock anchor of the virtual selection after VS returns.
+            unsafe { (address as *mut u32).write_volatile(2) };
+            MENU.with_borrow_mut(|m| {
+                m.transition = None;
+                m.swallow = true;
+            });
+            hud::lobby(false);
+            2
+        }
+        (Some((direction, ticks)), _) => {
+            // Do not trap stock input if the game ignores a transition during a fade.
+            if ticks >= 180 {
+                MENU.set(Menu::default());
+                hud::lobby(false);
                 hud::overlay(Vec::new());
+                return Ok(());
             }
-        });
-        return Ok(());
+            MENU.with_borrow_mut(|m| m.transition = Some((direction, ticks + 1)));
+            let pulse = if matches!(direction, Transition::Leave)
+                && ticks % 20 == 19
+                && matches!(native, Some(NativeScreen::Matchup))
+            {
+                BOMB
+            } else {
+                0
+            };
+            return super::selection::inject_devices(base, [pulse, 0, pulse]);
+        }
+        (None, Some(NativeScreen::Title { cursor, .. })) => cursor,
+        (None, Some(NativeScreen::Matchup)) if inside => 2,
+        _ => {
+            hud::title(None);
+            hud::lobby(false);
+            MENU.with_borrow_mut(|menu| {
+                if menu.held.is_some() {
+                    *menu = Menu::default();
+                    hud::overlay(Vec::new());
+                }
+            });
+            if TEST.load(std::sync::atomic::Ordering::Relaxed) {
+                smoke_poll(base, None)?;
+            }
+            return Ok(());
+        }
     };
+    if TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        smoke_poll(base, Some(cursor))?;
+    }
     let raw = word(&LocalMemory, base + layout::P1_INPUT).ok_or("missing lobby device poll")?;
     let shared = word(
         &LocalMemory,
@@ -392,7 +457,7 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
     });
     let (mut redraw, action, consume) = MENU.with_borrow_mut(|menu| {
         let consume = menu.route(cursor, buttons, repeated);
-        hud::title(Some(menu.selected));
+        hud::title((!inside).then_some(menu.selected));
         let (redraw, action) = menu.input(buttons);
         (
             redraw,
@@ -400,6 +465,26 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
             consume,
         )
     });
+    let now_inside = MENU.with_borrow(|m| !matches!(m.screen, Screen::Title));
+    if inside != now_inside {
+        hud::title(None);
+        hud::overlay(Vec::new());
+        hud::lobby(true);
+        let (direction, pulse) = if now_inside {
+            let Some(NativeScreen::Title { cursor: 2, address }) = native else {
+                return Err("missing Prismarine title anchor");
+            };
+            // SAFETY: the same checked title task is still in this device poll.
+            // Dispatch stock VS, letting TH19 construct the selection background.
+            unsafe { (address as *mut u32).write_volatile(1) };
+            (Transition::Enter, SHOT)
+        } else {
+            (Transition::Leave, BOMB)
+        };
+        MENU.with_borrow_mut(|m| m.transition = Some((direction, 0)));
+        return super::selection::inject_devices(base, [pulse, 0, pulse]);
+    }
+    redraw |= arrived;
     if consume {
         inject(base, [0; 2])?;
     }
@@ -414,6 +499,7 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
         redraw |= MENU.with_borrow_mut(|menu| menu.reply(&action, reply, Instant::now()));
     }
     if !super::waiting_for_lobby() {
+        hud::lobby(false);
         hud::title(None);
     }
     if redraw {
@@ -440,10 +526,10 @@ fn smoke_poll(base: usize, cursor: Option<u32>) -> Result<(), &'static str> {
         (2, "title", SHOT),
         (2, "play", DOWN),
         (2, "replay", SHOT),
-        (2, "replay", BOMB),
+        (2, "replay", CHARGE),
         (2, "title", SHOT),
         (2, "play", SHOT),
-        (2, "rooms", BOMB),
+        (2, "rooms", CHARGE),
         (2, "play", BOMB),
         (2, "title", DOWN),
         (3, "stock", DOWN),
@@ -551,6 +637,30 @@ mod tests {
         menu.input(0);
         assert!(!menu.route(2, DOWN, 0));
         assert!(!menu.selected);
+    }
+
+    #[test]
+    fn charge_and_bomb_cancel_each_level() {
+        for back in [CHARGE, BOMB] {
+            let mut menu = Menu {
+                screen: Screen::Waiting,
+                held: Some(0),
+                ..Menu::default()
+            };
+            assert_eq!(menu.input(back).1, Some(LobbyAction::Cancel));
+            menu.screen = Screen::Edit(Title::default());
+            menu.input(0);
+            menu.input(back);
+            assert!(matches!(menu.screen, Screen::Main(1)));
+            menu.input(0);
+            menu.input(back);
+            assert!(matches!(menu.screen, Screen::Home(0)));
+            menu.input(back);
+            assert!(matches!(menu.screen, Screen::Home(0)));
+            menu.input(0);
+            menu.input(back);
+            assert!(matches!(menu.screen, Screen::Title));
+        }
     }
 
     #[test]

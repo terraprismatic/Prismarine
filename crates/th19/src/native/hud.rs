@@ -171,6 +171,7 @@ fn overlay_line(text: &str, row: usize, width: u32, height: u32) -> Line {
 }
 
 thread_local! {
+    static LOBBY: Cell<bool> = const { Cell::new(false) };
     static TITLE: Cell<Option<bool>> = const { Cell::new(None) };
     static OVERLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static WARNING: RefCell<Option<String>> = const {RefCell::new(None)};
@@ -219,6 +220,64 @@ pub(crate) fn advance(depth: usize, inputs: [u32; 2]) {
 
 type TextPass = unsafe extern "thiscall" fn(*mut c_void, u32) -> u32;
 type TextLine = unsafe extern "thiscall" fn(*mut c_void, *mut Line) -> u32;
+
+// Junowen identifies these as the VS matchup selector sprites. Only hide
+// them during our own visit to the native selection screen.
+pub(super) const MENU_OBJECT: CallSite = CallSite {
+    name: "menu_object",
+    rva: 0xcc6cc,
+    instruction: [0xe8, 0x1f, 0x8a, 0xff, 0xff],
+    target: 0xc50f0,
+    target_prefix: &[0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8],
+};
+
+pub(super) unsafe extern "thiscall" fn menu_object(renderer: *mut c_void, obj: *const c_void) {
+    if LOBBY.get() && !obj.is_null() {
+        // SAFETY: the verified v1.10c object renderer receives an ANM object.
+        let id = unsafe { obj.byte_add(0x28).cast::<u32>().read_unaligned() };
+        if (0xb4..=0xc0).contains(&id) {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| report(json!({"event":"matchup_hidden","id":id})));
+            return;
+        }
+    }
+    type Render = unsafe extern "thiscall" fn(*mut c_void, *const c_void);
+    // SAFETY: startup verified the call and target; forward both arguments.
+    unsafe { std::mem::transmute::<usize, Render>(lab_base() + MENU_OBJECT.target)(renderer, obj) };
+}
+
+pub(super) fn lobby(active: bool) {
+    LOBBY.set(active);
+}
+
+fn lobby_line(text: &str, row: usize, count: usize, width: u32, height: u32) -> Line {
+    let home = count == 4;
+    let label = if home {
+        text.trim_start_matches("> ").trim_start()
+    } else {
+        text
+    };
+    let mut line = overlay_line(label, row, width, height);
+    let y = if home {
+        [112., 452., 508., 848.][row]
+    } else {
+        480. + (row as f32 - (count as f32 - 1.) / 2.) * 50.
+    };
+    line.position = [width as f32 / 2., height as f32 * y / 960., 0.];
+    line.align = [0, 0];
+    if home && row < 3 {
+        line.font = 7;
+        line.shadow = 0;
+        line.argb = if row == 0 {
+            0xffffffff
+        } else if text.starts_with("> ") {
+            0xffff80e3
+        } else {
+            0xffc6bdce
+        };
+    }
+    line
+}
 
 pub(super) fn title(selected: Option<bool>) {
     TITLE.set(selected);
@@ -301,7 +360,18 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
         };
         OVERLAY.with_borrow(|lines| {
             for (row, text) in lines.iter().take(16).enumerate() {
-                draw_line(&mut overlay_line(text, row, width, height));
+                let mut line = if LOBBY.get() {
+                    lobby_line(text, row, lines.len().min(16), width, height)
+                } else {
+                    overlay_line(text, row, width, height)
+                };
+                if line.font == 7 {
+                    let mut outline = line;
+                    outline.font = 9;
+                    outline.argb = 0xff000000;
+                    draw_line(&mut outline);
+                }
+                draw_line(&mut line);
             }
             if !lines.is_empty() {
                 static FIRST: std::sync::Once = std::sync::Once::new();
@@ -323,6 +393,20 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submenu_is_centered_at_both_display_sizes() {
+        for (w, h) in [(640, 480), (1280, 960)] {
+            for n in [4, 9, 16] {
+                let first = lobby_line("Title", 0, n, w, h);
+                let last = lobby_line("Back", n - 1, n, w, h);
+                assert_eq!(first.align, [0, 0]);
+                assert_eq!(first.position[0], w as f32 / 2.);
+                assert!(first.position[1] > 0.);
+                assert!((first.position[1] + last.position[1] - h as f32).abs() < 0.001);
+            }
+        }
+    }
 
     #[test]
     fn virtual_row_shifts_only_the_three_preceding_labels() {

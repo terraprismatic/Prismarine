@@ -636,6 +636,7 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
         sites.push((hud::TEXT_PASS, hud::draw as *const ()));
         if waiting_for_lobby() {
             sites.push((hud::TEXT_LINE, hud::title_line as *const ()));
+            sites.push((hud::MENU_OBJECT, hud::menu_object as *const ()));
         }
         sites.push((TRIAL_CHARACTER, trial_character as *const ()));
         sites.push((TRIAL_GUEST_CHARACTER, trial_guest_character as *const ()));
