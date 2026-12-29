@@ -174,7 +174,7 @@ pub(super) fn capture(
     } else {
         RESERVE
     };
-    let sprites = walk(stage, manager, reserve, |s, addr| ensure(s, addr))?;
+    let sprites = walk_saved(stage, manager, reserve, ensure)?;
     effects(
         stage,
         prior,
@@ -218,7 +218,7 @@ fn reserve_session_with(
     let data = buffer
         .get_mut(..BLOCK * STRIDE)
         .ok_or("short sprite reserve scratch")?;
-    walk(stage, manager, SESSION_FREE, |s, addr| {
+    walk_saved(stage, manager, SESSION_FREE, |s, addr| {
         if s.regions
             .get(&addr)
             .is_some_and(|r| r.kind == Kind::Core("sprites"))
@@ -242,15 +242,31 @@ fn reserve_session_with(
     Ok(())
 }
 
+// Acquiring another group may rebalance the stage map. Cache the shared
+// page lists, not references into that map, for the duration of this walk.
+fn walk_saved(
+    stage: &mut Stage,
+    manager: usize,
+    reserve: usize,
+    mut ensure: impl FnMut(&mut Stage, usize) -> Result<()>,
+) -> Result<Vec<usize>> {
+    walk(stage, manager, reserve, |s, addr| {
+        ensure(s, addr)?;
+        covered(s, addr)?;
+        Ok(Some(s.regions[&addr].pages.clone()))
+    })
+}
+
 fn walk<M: GameMemory>(
     memory: &mut M,
     manager: usize,
     reserve: usize,
-    mut ensure: impl FnMut(&mut M, usize) -> Result<()>,
+    mut ensure: impl FnMut(&mut M, usize) -> Result<Option<Pages>>,
 ) -> Result<Vec<usize>> {
     let mut effects = Vec::new();
     let mut seen = [0u64; COUNT / 64];
     let mut covered_groups = [false; COUNT / BLOCK];
+    let mut saved = [const { None }; COUNT / BLOCK];
     let mut fields = [0; 0x574 - 0x50c];
     for list in ACTIVE.into_iter().chain([FREE + 4]) {
         let mut node = word(memory, manager + list).ok_or("missing animation list")? as usize;
@@ -260,26 +276,35 @@ fn walk<M: GameMemory>(
         while node != 0 && remaining > 0 {
             let index = index_of(manager, node, link)?;
             mark(&mut seen, index)?;
-            if !covered_groups[index / BLOCK] {
-                ensure(memory, block_address(manager, index))?;
-                covered_groups[index / BLOCK] = true;
+            let group = index / BLOCK;
+            if !covered_groups[group] {
+                saved[group] = ensure(memory, block_address(manager, index))?;
+                covered_groups[group] = true;
             }
-            // The active link and effect pointer share a short span.
-            // Free nodes are near the end of the slot and only need the link.
-            let bytes = if free {
-                &mut fields[..8]
+            let (owner, next, effect) = if let Some(pages) = &saved[group] {
+                // All three words are four-byte aligned, including at page edges.
+                let read = |field: usize| {
+                    let offset = index % BLOCK * STRIDE + field;
+                    u32_at(&pages[offset / PAGE], offset % PAGE)
+                };
+                (read(link), read(link + 4), !free && read(0x570) != 0)
             } else {
-                &mut fields[..]
+                // Validation must read live memory, never the saved page list.
+                let bytes = if free { &mut fields[..8] } else { &mut fields[..] };
+                if !memory.read(node, bytes) {
+                    return Err("inconsistent animation link");
+                }
+                (u32_at(bytes, 0), u32_at(bytes, 4), !free && u32_at(bytes, 0x570 - 0x50c) != 0)
             };
-            if !memory.read(node, bytes) || u32_at(bytes, 0) != node - link {
+            if owner != node - link {
                 return Err("inconsistent animation link");
             }
             // A type 5 effect expires at timer 20 (0xdc250). Its timer
             // is at +0xf8 in a private buffer, outside the sprite pool.
-            if !free && u32_at(bytes, 0x570 - 0x50c) != 0 {
+            if effect {
                 effects.push(node - link);
             }
-            node = u32_at(bytes, 4);
+            node = next;
             remaining -= 1;
         }
         if (free && remaining > 0) || (!free && node != 0) {
@@ -306,7 +331,8 @@ pub(super) fn validate(memory: &impl GameMemory, manager: usize, stage: &Stage) 
         }
     }
     let sprites = walk(&mut Reader(memory), manager, VALIDATE_FREE, |_, addr| {
-        covered(stage, addr)
+        covered(stage, addr)?;
+        Ok(None)
     })?;
     if sprites.len()
         != stage
