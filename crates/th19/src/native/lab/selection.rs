@@ -12,6 +12,7 @@ struct Menu {
     tick: usize,
     last: Option<Selection>,
     restore: Option<[Pick; 2]>,
+    restored_or_cancelled: [bool; 2],
     held: [u8; 2],
     focus_tap: [bool; 2],
     done: bool,
@@ -161,12 +162,12 @@ impl Menu {
         let Some(target) = self.restore else {
             return input;
         };
-        if self.tick < 30 {
+        if self.tick < 30 || self.restored_or_cancelled[seat] {
             return input;
         }
         let step = move_toward(state.picks[seat], target[seat]);
         if step.is_none() || state.ready[seat] || self.tick >= RESTORE_END || input != 0 {
-            self.restore = None;
+            self.restored_or_cancelled[seat] = true;
             return input;
         }
         if self.tick.is_multiple_of(3) {
@@ -418,8 +419,15 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         } else {
             scripted(script_tick, state, settings)
         };
-        let input = menu.restore_input(settings.seat, state, input);
+        if !settings.human && menu.returned && menu.tick == RESTORE_END
+            && (menu.restore != Some(state.picks) || state.ready != [false; 2])
+        {
+            return Err("rematch cursors did not restore before scripted selection");
+        }
         let pair = network::select(settings, state, input)?;
+        // Both games already agree on the prior picks. Generate cursor steps
+        // after the input queue so a pending press cannot be issued twice.
+        let pair = std::array::from_fn(|i| menu.restore_input(i, state, pair[i]));
         // Require a fresh press after entry. Releasing focus while a
         // direction is held must not change the character as well.
         let action = if menu.tick < 30 {
@@ -502,7 +510,7 @@ mod tests {
                         }
                     }
                     assert_eq!(state.picks[seat], target);
-                    assert!(menu.restore.is_none());
+                    assert!(menu.restored_or_cancelled[seat]);
                 }
             }
         }
@@ -511,13 +519,14 @@ mod tests {
     #[test]
     fn physical_navigation_cancels_rematch_restore() {
         let mut menu = Menu {
-            restore: Some([Pick::DEFAULTS[1]; 2]),
+            restore: Some([Pick::DEFAULTS[1], Pick::DEFAULTS[0]]),
             tick: 30,
             ..Menu::default()
         };
         let state = Selection { picks: Pick::DEFAULTS, ready: [false; 2] };
         assert_eq!(menu.restore_input(0, state, 32), 32);
         assert_eq!(menu.restore_input(0, state, 0), 0);
+        assert_ne!(menu.restore_input(1, state, 0), 0);
     }
 
     #[test]
