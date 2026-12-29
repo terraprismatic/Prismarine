@@ -69,7 +69,6 @@ enum RematchVote {
     Reject,
 }
 
-
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub compared: usize,
@@ -408,7 +407,7 @@ impl Trial {
         for tick in 0..10_800 {
             let request: Request = read(stream)
                 .await
-                .map_err(|e| format!("Character select tick {tick}, local game: {e}"))?;
+                .map_err(|e| LocalSelectError { tick, source: e })?;
             let done = match request {
                 Request::Select(state, input) if state.picks.into_iter().all(Pick::valid) => {
                     room.send_trial(&Note::Select(tick, state, input)).await?;
@@ -445,10 +444,14 @@ impl Trial {
                 {
                     return Err("Different final character or card choices".into());
                 }
-                send(stream, &picks).await?;
+                send(stream, &picks)
+                    .await
+                    .map_err(|e| LocalSelectError { tick, source: e })?;
                 return Ok(picks);
             }
-            send(stream, &pair).await?;
+            send(stream, &pair)
+                .await
+                .map_err(|e| LocalSelectError { tick, source: e })?;
         }
         Err("Character select timed out".into())
     }
@@ -554,7 +557,9 @@ impl Trial {
         let mut deadline = Instant::now();
         let mut report_time = Instant::now();
         loop {
+            let read_start = Instant::now();
             let request: Request = read(stream).await?;
+            pacing.record_local_read(read_start.elapsed());
             let (hashes, end, input) = match request {
                 Request::Frame {
                     frame: n,
@@ -660,7 +665,11 @@ impl Trial {
                     Tick::Waiting { rewound } => {
                         depth = depth.max(rewound);
                         if start.elapsed() > Duration::from_secs(6) {
-                            return Err("Timed out waiting for remote inputs".into());
+                            return Err(format!(
+                                "Timed out waiting for remote inputs at round {} update {frame} after {} ms; compared {}, ahead {}, peak rewind this update {depth}, last RTT {:?} ms",
+                                score.round(), start.elapsed().as_millis(), ledger.matched,
+                                session.frames_ahead(), session.ping_ms()
+                            ).into());
                         }
                         sleep(Duration::from_millis(1)).await;
                         wait_us = start.elapsed().as_micros() as u64;
@@ -706,6 +715,8 @@ struct PacingWindow {
     ahead: Option<(i32, i32)>,
     sleep_calls: u32,
     sleep_elapsed: Duration,
+    local_read: Duration,
+    peak_local_read: Duration,
     wait_us: u64,
     unconfirmed: usize,
     corrected: usize,
@@ -713,6 +724,13 @@ struct PacingWindow {
 }
 
 impl PacingWindow {
+    // Wall time awaiting TH19's next request, including IPC and scheduling.
+    // This is not a measurement of simulation CPU time.
+    fn record_local_read(&mut self, elapsed: Duration) {
+        self.local_read += elapsed;
+        self.peak_local_read = self.peak_local_read.max(elapsed);
+    }
+
     fn record_sleep(&mut self, elapsed: Duration) {
         self.sleep_calls += 1;
         self.sleep_elapsed += elapsed;
@@ -738,7 +756,7 @@ impl std::fmt::Display for PacingWindow {
         let (min, max) = self.ahead.unwrap_or_default();
         write!(
             f,
-            "ahead={min}..{max} rec={}/{} pace_calls={} pace_us={} wait_us={} unconfirmed={} corrected={}",
+            "ahead={min}..{max} rec={}/{} pace_calls={} pace_us={} wait_us={} unconfirmed={} corrected={} local_read_us={} peak_local_read_us={}",
             self.recommendations.seen,
             self.recommendations.accepted,
             self.sleep_calls,
@@ -746,6 +764,8 @@ impl std::fmt::Display for PacingWindow {
             self.wait_us,
             self.unconfirmed,
             self.corrected,
+            self.local_read.as_micros(),
+            self.peak_local_read.as_micros(),
         )
     }
 }
@@ -904,7 +924,10 @@ async fn agree_rematch(
             return Err("Cannot rematch after a desync".into());
         }
         // Dialogue runs at native render speed, which can fall well below 60 Hz.
-        match read_with_timeout::<Request>(stream, Duration::from_secs(45)).await? {
+        let request = read_with_timeout::<Request>(stream, Duration::from_secs(45))
+            .await
+            .map_err(|e| format!("Local TH19 failed to return to selection for match {next}: {e}"))?;
+        match request {
             Request::Leave(completed) if completed == score => Ok(RematchVote::Stop),
             Request::Rematch(n, completed) if n == next && completed == score => {
                 Ok(RematchVote::Ready(next, score))
@@ -933,7 +956,13 @@ async fn agree_rematch(
             send(stream, &0u32).await?;
             Ok(false)
         }
-        _ => Err("Peer rejected rematch or reported a different match number or score".into()),
+        (_, Note::Rematch(RematchVote::Reject)) => {
+            Err(format!("Peer rejected rematch before match {next}. Check the opponent's return-to-selection log.").into())
+        }
+        (RematchVote::Ready(n, score), Note::Rematch(RematchVote::Ready(other, result))) => {
+            Err(format!("Rematch disagreement: local match {n}, score {score:?}; peer match {other}, score {result:?}").into())
+        }
+        _ => Err("Unexpected peer message during rematch agreement".into()),
     }
 }
 
@@ -949,6 +978,46 @@ async fn exchange(room: &mut ConnectedRoom, note: Note) -> Result<Note> {
     })
     .await
     .map_err(|_| "Peer agreement timed out")?
+}
+
+#[derive(Debug)]
+struct LocalSelectError {
+    tick: usize,
+    source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl std::fmt::Display for LocalSelectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::io::{Error, ErrorKind};
+        let disconnected = self.source.downcast_ref::<Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+            ) || error.raw_os_error() == Some(10054) // Winsock WSAECONNRESET
+        });
+        if disconnected {
+            write!(
+                f,
+                "Local TH19 connection closed at character select tick {}. TH19 may have been closed or may have crashed. Local socket error: {}",
+                self.tick, self.source
+            )
+        } else {
+            write!(
+                f,
+                "Character select tick {}, local game: {}",
+                self.tick, self.source
+            )
+        }
+    }
+}
+
+impl std::error::Error for LocalSelectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
 }
 
 pub async fn read<T: DeserializeOwned>(stream: &mut TcpStream) -> Result<T> {
@@ -990,8 +1059,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn character_select_local_disconnect_retains_diagnostics() {
+        for source in [
+            std::io::Error::from_raw_os_error(10054),
+            std::io::Error::from(std::io::ErrorKind::UnexpectedEof),
+            std::io::Error::from(std::io::ErrorKind::BrokenPipe),
+        ] {
+            let detail = source.to_string();
+            let error = LocalSelectError {
+                tick: 856,
+                source: source.into(),
+            };
+            let message = error.to_string();
+            assert!(
+                message.starts_with("Local TH19 connection closed at character select tick 856")
+            );
+            assert!(message.contains("may have crashed"));
+            assert!(message.ends_with(&detail));
+            assert!(
+                std::error::Error::source(&error)
+                    .unwrap()
+                    .is::<std::io::Error>()
+            );
+        }
+    }
+
+    #[test]
+    fn character_select_other_local_errors_are_not_reported_as_close() {
+        for source in [
+            "Invalid local packet length",
+            "Local game stopped responding",
+        ] {
+            let error = LocalSelectError {
+                tick: 2,
+                source: source.into(),
+            };
+            assert_eq!(
+                error.to_string(),
+                format!("Character select tick 2, local game: {source}")
+            );
+        }
+    }
+
+    #[test]
     fn pacing_window_sums_and_resets() {
         let mut window = PacingWindow::default();
+        window.record_local_read(Duration::from_micros(34));
+        window.record_local_read(Duration::from_micros(12));
         window.record_advance(-2, 0, 0, 1);
         window.record_sleep(Duration::from_nanos(1_600));
         window.record_sleep(Duration::from_nanos(2_600));
@@ -1003,14 +1117,14 @@ mod tests {
         });
         assert_eq!(
             summary.to_string(),
-            "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3"
+            "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3 local_read_us=46 peak_local_read_us=34"
         );
 
         window.record_advance(2, 0, 0, 0);
         let summary = window.take(WaitRecommendations::default());
         assert_eq!(
             summary.to_string(),
-            "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0"
+            "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0 local_read_us=0 peak_local_read_us=0"
         );
     }
 
@@ -1415,7 +1529,7 @@ mod integration {
         assert!(
             host.unwrap_err()
                 .to_string()
-                .contains("Peer rejected rematch")
+                .contains("Peer rejected rematch before match 2")
         );
         assert_eq!(
             guest.unwrap_err().to_string(),

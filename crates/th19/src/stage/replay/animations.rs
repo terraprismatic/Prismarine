@@ -192,6 +192,26 @@ pub(super) fn reserve_session(
     manager: usize,
     buffer: &mut [u8],
 ) -> Result<()> {
+    let frame = stage.round.frame;
+    reserve_session_with(stage, memory, manager, buffer, |guard, saved, group| {
+        report(json!({
+            "event": "animation_reservation_failure",
+            "frame": frame,
+            "guard": guard,
+            "saved_groups": saved,
+            "max_groups": MAX_BLOCKS,
+            "group_index": group,
+        }));
+    })
+}
+
+fn reserve_session_with(
+    stage: &mut Stage,
+    memory: &impl GameMemory,
+    manager: usize,
+    buffer: &mut [u8],
+    mut failure: impl FnMut(&'static str, usize, usize),
+) -> Result<()> {
     let data = buffer
         .get_mut(..BLOCK * STRIDE)
         .ok_or("short sprite reserve scratch")?;
@@ -202,7 +222,16 @@ pub(super) fn reserve_session(
         {
             return Ok(());
         }
-        if block_count(s) >= MAX_BLOCKS || !memory.read(addr, data) {
+        let saved = block_count(s);
+        let guard = if saved >= MAX_BLOCKS {
+            Some("group_budget")
+        } else if !memory.read(addr, data) {
+            Some("group_unreadable")
+        } else {
+            None
+        };
+        if let Some(guard) = guard {
+            failure(guard, saved, (addr - manager - POOL) / (BLOCK * STRIDE));
             return Err("unable to reserve animation groups");
         }
         s.insert(None, addr, Kind::Core("sprites"), data)
@@ -1050,6 +1079,72 @@ mod tests {
         assert!(first.same_roots(&next));
         assert_eq!(next.fresh_bytes, 0x14);
     }
+    #[test]
+    fn session_reservation_distinguishes_budget_from_read_failure() {
+        struct Unreadable(std::cell::Cell<usize>);
+        impl GameMemory for Unreadable {
+            fn read(&self, _: usize, _: &mut [u8]) -> bool {
+                self.0.set(self.0.get() + 1);
+                false
+            }
+        }
+
+        let manager = 0x10000;
+        let group = MAX_BLOCKS + 1;
+        let node = block_address(manager, group * BLOCK) + 0x634;
+        let mut scratch = vec![0; BLOCK * STRIDE];
+        let round = Round {
+            frame: 90,
+            address: 1,
+            inputs: [0; 2],
+            flags: layout::ROUND_ACTIVE,
+        };
+        for (saved, guard, reads) in [(MAX_BLOCKS, "group_budget", 0), (1, "group_unreadable", 1)] {
+            let mut stage = Stage::empty(round);
+            stage
+                .insert(
+                    None,
+                    manager + ACTIVE[0],
+                    Kind::Core("sprite_lists"),
+                    &[0; 0x40],
+                )
+                .unwrap();
+            stage
+                .insert(
+                    None,
+                    manager + FREE + 4,
+                    Kind::Core("sprite_free"),
+                    &(node as u32).to_le_bytes(),
+                )
+                .unwrap();
+            for i in 0..saved {
+                stage
+                    .insert(
+                        None,
+                        block_address(manager, i * BLOCK),
+                        Kind::Core("sprites"),
+                        &scratch,
+                    )
+                    .unwrap();
+            }
+            let memory = Unreadable(std::cell::Cell::new(0));
+            let mut failures = Vec::new();
+            let result = reserve_session_with(
+                &mut stage,
+                &memory,
+                manager,
+                &mut scratch,
+                |guard, saved, group| {
+                    failures.push((guard, saved, group));
+                },
+            );
+            assert_eq!(result, Err("unable to reserve animation groups"));
+            assert_eq!(failures, [(guard, saved, group)]);
+            assert_eq!(memory.0.get(), reads);
+            assert_eq!(block_count(&stage), saved);
+        }
+    }
+
     #[test]
     fn reject_links_that_leave_the_captured_slots() {
         let mut scratch = vec![0; BLOCK * STRIDE];

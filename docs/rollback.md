@@ -71,6 +71,11 @@ and frame, not the two machines' wall clocks.
 - `pace_calls` and `pace_us` count and time actual pacing sleeps. An accepted
   advisory does not guarantee a sleep if TH19 already missed the deadline.
   `wait_us` totals time in the separate input-wait path (`waits` counts polls).
+- `local_read_us` and `peak_local_read_us` measure total and longest wall
+  time spent reading the next local TH19 request, including scheduling,
+  IPC and decoding. A spike with low `pace_us` and `wait_us` points to
+  the local game or bridge; use native profiling to separate rendering,
+  simulation and rollback. These are not CPU times.
 - `unconfirmed` sums outstanding updates **including** the proposed update
   after each advance. Divide by 60 for a mean. Unlike compact-log prior
   backlog this distinguishes zero from one outstanding tick. `corrected`
@@ -86,6 +91,13 @@ ends gameplay for that match, not the process. Check the separate post-match
 records for `returned_selection`, `rematch_ready`, `rematch_timeout` or a
 later `replay_end` error. The source session ID and ordinal remain in the
 split header. Do not treat a successful split as a successful verification.
+
+`returned_selection` reports the game's initial cursors, not the restored
+choices. Check subsequent `selection` events for the previous fighters and
+cards before the next confirmation. Player input cancels automatic movement
+for that seat. If a round stops with `unable to reserve animation groups`,
+look for `animation_reservation_failure` and distinguish `group_budget` from
+`group_unreadable` before changing memory limits.
 
 At `rematch_ready`, compare `enemy_ids` between peers and track `discarded`,
 `discarded_bytes` and `retained_enemies` **per seat** over time. Rejected
