@@ -1,5 +1,6 @@
 /target/
 /dist/
+/ghidra-local/
 /games/prism-*.jsonl
 /games/prism-*.jsonl.gz
 /games/prismarine-*.jsonl
