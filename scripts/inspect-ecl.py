@@ -70,6 +70,14 @@ def references(payload, known):
                 yield field.rstrip(b"\0").decode("ascii")
 
 
+def card_checks(ops):
+    # ZeroEclExtensions stores a destination word before the literal key.
+    # Keep the opcode: the same key can be tested against either player.
+    return sorted({(op, key.decode("ascii")) for _, op, raw, _ in ops
+                   if op in (1043, 1044)
+                   and re.fullmatch(rb"[A-Z0-9_]+", key := raw[4:].rstrip(b"\0"))})
+
+
 def audit(files, pattern):
     """Count static instruction sites, including direct reads of the wave gate."""
     counts = Counter()
@@ -88,10 +96,12 @@ def audit(files, pattern):
     print(f"{sum(counts.values())} instructions, {len(counts)} distinct opcodes, "
           f"{wave_reads} direct -9889 reads via pushi")
     for opcode, description in [
-        (15, "async"), (16, "async with ID"), (550, "named callback"),
+        (15, "async"), (16, "async with ID"), (99, "patch expression"),
+        (550, "named callback"),
         (700, "laser setup"), (1037, "opposing attack controller"),
         (1039, "wave membership"), (1041, "enemy flag 29"),
-        (1042, "enemy flag 23"), (1043, "patch card key"),
+        (1042, "enemy flag 23"), (1043, "count own cards"),
+        (1044, "count opposing cards"), (1053, "set drop side"),
     ]:
         print(f"{opcode:4} {description:28} {counts[opcode]:4} sites in {len(owners[opcode])} files")
 
@@ -104,7 +114,7 @@ def main():
     parser.add_argument("--opcode", type=int, help="only show routines using this opcode")
     parser.add_argument("--audit", action="store_true", help="summarize static rollback-related sites")
     parser.add_argument("--dump", action="store_true", help="show time, opcode and raw operand bytes")
-    parser.add_argument("--cards", action="store_true", help="only show scripts with opcode 1043 card keys")
+    parser.add_argument("--cards", action="store_true", help="show own (1043) and opposing (1044) card checks")
     args = parser.parse_args()
     if args.audit and (args.opcode is not None or args.ops or args.dump or args.cards):
         parser.error("--audit only takes the optional --match filter")
@@ -130,12 +140,11 @@ def main():
             if pattern.search(label):
                 if args.opcode is not None and not any(op == args.opcode for _, op, _, _ in ops):
                     continue
-                cards = sorted({key.decode("ascii") for _, op, raw, _ in ops if op == 1043
-                                and re.fullmatch(rb"[A-Z0-9_]+", key := raw[4:].rstrip(b"\0"))})
+                cards = card_checks(ops)
                 if args.cards and not cards:
                     continue
                 refs = sorted({(op, ref) for _, op, raw, _ in ops for ref in references(raw, known)})
-                print(label, *(f"1043[{card}]" for card in cards), *(f"{op}->{ref}" for op, ref in refs))
+                print(label, *(f"{op}[{card}]" for op, card in cards), *(f"{op}->{ref}" for op, ref in refs))
                 if args.ops:
                     print(" ", dict(sorted(Counter(op for _, op, _, _ in ops).items())))
                 if args.dump:

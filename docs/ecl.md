@@ -84,13 +84,47 @@ python scripts/inspect-ecl.py $ecl --match 'EtBreakLv|ExAttackOtter|ExtraOtterDe
 python scripts/inspect-ecl.py $ecl --match 'Wave09|ExtraDeath' --ops
 ```
 
-`1043[MAMIZOU2]` means the operand contains that card key.
+`1043[MAMIZOU2]` checks the current side; `1044[YACHIE1]` checks the
+opponent. `--cards` deduplicates keys per opcode and routine. Use `--audit`
+for site counts and `--cards --opcode 1044` to find both sides of each
+opponent-dependent attack.
 `--dump` shows script times, numeric opcodes, masks and operands. The arrows denote embedded
 names, including deferred callbacks. A name alone cannot establish that a
 branch executed or which file supplied a routine. Stock has no 1043 sites.
 The inspected balance scripts have 43. Opcode 550 grows from a single
 callback in Orin's `BossGirlFunc` to 22 sites. Prioritize those callbacks
-and the 1043 implementation when tracing patch-specific state.
+and the card handlers when tracing patch-specific state.
+
+### Extension and animation dependencies
+
+[Th19Balance](https://github.com/SuperChrim/SuperChrim/blob/97fbd93b43105198a5ce0f2fe92ae786dab8f8e6/Th19Balance/patch.js)
+requires [ZeroEclExtensions](https://github.com/zero318/thcrap_patches/blob/14adba695db6e5fc35035d6a4866fb358a214aff/patches/ZeroEclExtensions/th19.js).
+The 43-file scan also found:
+
+* Four opposing-card sites in `default_balanceC.ecl`: `ExAttackOtter`
+  (`YACHIE1`), `ExAttackWolf` (`SAKI1`) and both `ExAttackEagle` variants
+  (`TOUTETSU1`). Swap seats and rewind across the attack with the key on
+  only one side. Check the resulting enemy and reward on each side.
+* One `1053` drop-side assignment in `BossStartInit`. Compare ownership
+  before and after a corrected boss start, not just total drop count.
+* Four `99` expressions in `common_balanceC.ecl` referencing `Th19StoryBalance`,
+  `StoryBalance`, `Th19Plus` and `Th19Chaos`. These are static references,
+  not proof the options affect a particular versus match.
+
+[Th19BugFixes](https://github.com/SuperChrim/SuperChrim/blob/97fbd93b43105198a5ce0f2fe92ae786dab8f8e6/Th19BugFixes/patch.js)
+also brings in [BetterOptimization](https://github.com/zero318/thcrap_patches/blob/14adba695db6e5fc35035d6a4866fb358a214aff/patches/BetterOptimization/th19.v1.10c.js).
+Its world/UI tick replacements (RVAs `0xD13B1` and `0xD13D4`) are separate
+from draw batching. Compare ANM update order, RNG, destruction and free-list
+reuse between uninterrupted and corrected runs of the **same** stack.
+The [C++ experiment](https://github.com/zero318/ClangAsmTest1/blob/db5be313f10f7a8265f17e646f98f99dd5c90d2c/UDoaLG/udoalg_test.cpp)
+agrees with `animations.rs` on slot stride `0x64C` and links `0x50C` and
+`0x634`. Its manager comments list `0x764` for the array, versus Prismarine's
+`0x754`; don't import offsets from comments without checking the live build.
+
+For matchmaking, compare the effective ordered patch stack, runtime, options
+and resolved assets, not only the executable. Reject mismatches before play.
+These checks and patched native replay remain prerequisites, not evidence of
+current support.
 
 ## Shared behavior to test
 
