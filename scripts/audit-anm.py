@@ -45,7 +45,7 @@ def scan(data):
             pc = start = entry + offset
             if not table + count * 8 <= pc < end:
                 raise ValueError(f"invalid script offset at {pc:#x}")
-            reads, children, implicit, jumps, buffers = [], [], [], [], []
+            reads, children, implicit, jumps, buffers, effects = [], [], [], [], [], []
             assignments = {}
             while pc + 8 <= end:
                 op, size, time, mask = struct.unpack_from("<HHhH", data, pc)
@@ -72,10 +72,16 @@ def scan(data):
                 if op == 200:
                     target, resume = args
                     jumps.append(dict(**site, target=target, resume=resume))
-                elif 500 <= op <= 506:
+                elif 500 <= op <= 506 or op in (508, 510):
                     if not args:
                         raise ValueError(f"missing launch target at {pc:#x}")
-                    children.append(dict(**site, child=None if mask & 1 else args[0]))
+                    target = None if mask & 1 else args[0]
+                    if op == 508:
+                        # BEFD5 selects the side's effect manager, not a script ordinal.
+                        effects.append(dict(**site, effect=target))
+                    else:
+                        # 510 reloads the parent's ANM slot at BEDD8 and calls D0770.
+                        children.append(dict(**site, child=target))
                 for index, raw in enumerate(args):
                     if not mask & (1 << index):
                         continue
@@ -90,7 +96,7 @@ def scan(data):
             else:
                 raise ValueError(f"unterminated script at {start:#x}")
             scripts.append(dict(id=disk_id, reads=reads, implicit=implicit,
-                                children=children, jumps=jumps, buffers=buffers))
+                                children=children, jumps=jumps, buffers=buffers, effects=effects))
         if not step:
             for index, script in enumerate(scripts):
                 script["rng_scripts"] = reachable(scripts, index)

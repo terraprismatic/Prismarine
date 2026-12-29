@@ -1,5 +1,8 @@
 # TH19 v1.10c rollback audit
 
+See the [cross-build review](th19-cross-build.md) for the Ghidra comparison,
+stock task registrations, BetterOptimization and Th19Balance compatibility.
+
 The [loading animation](#the-loading-animation) accounts for the observed
 ten-draw rematch split. The [ANM audit](#other-animation-consumers) lists
 related candidates. The [priority 41 child](#priority-41-has-a-concrete-child-to-classify)
@@ -486,11 +489,21 @@ index are decimal. Each file includes a digest.
   inside the handler. Stock files contain 4, 0, 7 and 28 occurrences
   respectively. Opcode 131 can draw twice. Opcode 122 skips a zero
   modulus. The two 301 paths are mutually exclusive.
-* 374 scripts have direct candidates. Another 133 reach candidates via
-  literal launches (500–506). The per-script `rng_scripts` includes the
+* 374 scripts have direct candidates. Another 137 reach candidates via
+  literal launches (500–506 and 510). The per-script `rng_scripts` includes the
   script itself when applicable. 53 scripts have an unconditional jump
   spanning at least one such launch. Inspect `jumps[].rng_launch_offsets`
   first for timing sensitivity.
+* All 16 opcode 510 sites are in `aura.anm`. BD7C5 loads the current
+  file slot into ECX; BEDD1 passes it to 49A0. BEE21 launches through
+  D0770, then BEE33 joins the position path at BED7B. Only bit 0 of the
+  operand mask determines whether the script number is literal. Parents
+  17/18 reach 21/22; 19/20 reach 23/24. Each child has four masked B reads.
+  These four additional parents do not increase the loop count.
+* `effects` lists 508 separately. BEFD5 selects the side's effect manager
+  using VM +4CF and calls 106940. The operand is not a file-local script
+  number. The 49 sites are `effect.anm` (42), `world13.anm` (6) and
+  `world02.anm` (1). No literal launch in these files targets those scripts.
 
 | Candidate | Why inspect it |
 | --- | --- |

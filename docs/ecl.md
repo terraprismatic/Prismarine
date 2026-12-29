@@ -72,6 +72,9 @@ and advanced. Matching counts alone cannot verify RNG consumption.
 
 ## Compare the balance patch
 
+See the [cross-build review](th19-cross-build.md) for the native callback
+conflict, draw-buffer ownership, barrier path and projectile limits.
+
 Point `$ecl` at a local copy of the
 [Th19Balance/th19 directory](https://github.com/SuperChrim/SuperChrim/tree/97fbd93b43105198a5ce0f2fe92ae786dab8f8e6/Th19Balance/th19).
 The v1.10c patch selects `pl00_balanceC.ecl` through `pl18_balanceC.ecl`.
