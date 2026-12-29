@@ -82,7 +82,7 @@ pub(super) fn capture(
     manager.checked_add(LEN).ok_or("animation base overflow")?;
     let dirty = if let (Some(last), Some(pool)) = (prior, live.pools.get(&manager)) {
         let mut dirty = vec![false; LEN.div_ceil(PAGE)];
-        for i in pool.changes(last, stage)? {
+        for &i in pool.changes(last, stage)?.iter() {
             dirty[i] = true;
         }
         Some(dirty)

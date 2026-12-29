@@ -585,7 +585,7 @@ fn read_stage(
             };
             if let Some(pool) = live.pools.get(&addr) {
                 let prior = prior.ok_or("missing watched checkpoint")?;
-                for i in pool.changes(prior, stage)? {
+                for &i in pool.changes(prior, stage)?.iter() {
                     compare(i)?;
                 }
             } else {

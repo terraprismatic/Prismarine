@@ -2,7 +2,7 @@
 //! Only the local network lab owns these allocations. Never reset a watch
 //! on a shared heap page or another allocator's memory.
 use super::*;
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::sync::Arc;
 
 const MEM_COMMIT: u32 = 0x1000;
@@ -32,6 +32,7 @@ pub(crate) struct Pool {
     address: usize,
     len: usize,
     baseline: RefCell<Option<(Arc<()>, usize)>>,
+    scratch: RefCell<Vec<usize>>,
 }
 
 pub(crate) fn supported(len: usize) -> bool {
@@ -60,6 +61,7 @@ impl Pool {
             address: ptr.expose_provenance(),
             len,
             baseline: RefCell::default(),
+            scratch: RefCell::default(),
         })
     }
 
@@ -107,7 +109,7 @@ impl Pool {
         Ok(())
     }
 
-    pub(super) fn changes(&self, prior: &Stage, next: &Stage) -> Result<Vec<usize>> {
+    pub(super) fn changes(&self, prior: &Stage, next: &Stage) -> Result<RefMut<'_, [usize]>> {
         let Some((id, remaining)) = self.baseline.take() else {
             return Err("pool write watch lost its checkpoint");
         };
@@ -141,10 +143,19 @@ impl Pool {
                 .is_ok_and(|pages| pages.is_empty())
     }
 
-    fn query(&self, flags: u32, stage: &Stage) -> Result<Vec<usize>> {
+    fn query(&self, flags: u32, stage: &Stage) -> Result<RefMut<'_, [usize]>> {
         let (start, len) = self.extent(stage)?;
-        let mut pages = vec![0; len.div_ceil(PAGE)];
-        let mut count = pages.len();
+        // Windows overwrites the returned prefix. Retain the full buffer so
+        // even an empty preflight does not zero the animation span again.
+        let mut pages = self
+            .scratch
+            .try_borrow_mut()
+            .map_err(|_| "pool query already active")?;
+        let capacity = len.div_ceil(PAGE);
+        if pages.len() < capacity {
+            pages.resize(capacity, 0);
+        }
+        let mut count = capacity;
         let mut granularity = 0;
         // SAFETY: One output slot per page, including the partial tail.
         // When requested, reset atomically with the query. On error leave
@@ -159,18 +170,17 @@ impl Pool {
                 &mut granularity,
             )
         };
-        if status != 0 || count > pages.len() || granularity as usize != PAGE {
+        if status != 0 || count > capacity || granularity as usize != PAGE {
             return Err("unsupported pool write watch");
         }
-        pages.truncate(count);
-        for addr in &mut pages {
+        for addr in &mut pages[..count] {
             let offset = addr.wrapping_sub(self.address);
             if !(start..start + len).contains(&offset) || !offset.is_multiple_of(PAGE) {
                 return Err("invalid pool write location");
             }
             *addr = offset / PAGE;
         }
-        Ok(pages)
+        Ok(RefMut::map(pages, |buf| &mut buf[..count]))
     }
 }
 
@@ -257,7 +267,8 @@ mod tests {
         assert!(!pool.untouched(&first));
         let mut dirty = pool.changes(&first, &next).unwrap();
         dirty.sort_unstable();
-        assert_eq!(dirty, [7, 9]);
+        assert_eq!(*dirty, [7, 9]);
+        drop(dirty);
         assert!(pool.untouched(&next));
         // SAFETY: This models the dispatcher restoring the original byte.
         unsafe { pool.ptr().add(start).write_volatile(0) };
@@ -266,7 +277,30 @@ mod tests {
         assert!(!pool.untouched(&next));
         // SAFETY: Simulate a different write on the corrected branch.
         unsafe { pool.ptr().add(start + PAGE).write_volatile(2) };
-        assert_eq!(pool.changes(&first, &next).unwrap(), [8]);
+        assert_eq!(*pool.changes(&first, &next).unwrap(), [8]);
+    }
+
+    #[test]
+    fn repeated_queries_reuse_storage_without_returning_stale_entries() {
+        let pool = Pool::new(0xff908).unwrap();
+        let stage = checkpoint();
+        pool.rebase(&stage, 1).unwrap();
+        // SAFETY: Both offsets are inside this dedicated mapping.
+        unsafe {
+            pool.ptr().write_volatile(1);
+            pool.ptr().add(PAGE).write_volatile(1);
+        }
+        let first = pool.query(WRITE_WATCH_FLAG_RESET, &stage).unwrap();
+        assert_eq!(first.len(), 2);
+        let storage = first.as_ptr();
+        assert!(pool.query(0, &stage).is_err());
+        drop(first);
+        assert!(pool.query(0, &stage).unwrap().is_empty());
+        // SAFETY: The mapping still owns the second page.
+        unsafe { pool.ptr().add(PAGE).write_volatile(2) };
+        let second = pool.query(0, &stage).unwrap();
+        assert_eq!(second.as_ptr(), storage);
+        assert_eq!(*second, [1]);
     }
 
     #[test]
@@ -276,18 +310,20 @@ mod tests {
         pool.rebase(&frames[0], 3).unwrap();
         // SAFETY: Both pages belong to this dedicated mapping.
         unsafe { pool.ptr().write_volatile(1) };
-        assert_eq!(pool.changes(&frames[0], &frames[1]).unwrap(), [0]);
+        assert_eq!(*pool.changes(&frames[0], &frames[1]).unwrap(), [0]);
         assert!(!pool.untouched(&frames[1]));
         // SAFETY: The second page is inside the same mapping.
         unsafe { pool.ptr().add(PAGE).write_volatile(2) };
         let mut dirty = pool.changes(&frames[1], &frames[2]).unwrap();
         dirty.sort_unstable();
-        assert_eq!(dirty, [0, 1]);
+        assert_eq!(*dirty, [0, 1]);
+        drop(dirty);
         // SAFETY: Revert the earlier change before the last checkpoint.
         unsafe { pool.ptr().write_volatile(0) };
         let mut dirty = pool.changes(&frames[2], &frames[3]).unwrap();
         dirty.sort_unstable();
-        assert_eq!(dirty, [0, 1]);
+        assert_eq!(*dirty, [0, 1]);
+        drop(dirty);
         assert!(pool.untouched(&frames[3]));
         assert!(!pool.untouched(&frames[2]));
         assert!(pool.changes(&frames[3], &checkpoint()).unwrap().is_empty());
@@ -313,7 +349,8 @@ mod tests {
             assert!(!pool.untouched(&first));
             let mut dirty = pool.changes(&first.clone(), &next).unwrap();
             dirty.sort_unstable();
-            assert_eq!(dirty, [0, 1, (len - 1) / PAGE]);
+            assert_eq!(*dirty, [0, 1, (len - 1) / PAGE]);
+            drop(dirty);
             assert!(pool.changes(&next, &other).unwrap().is_empty());
             assert!(pool.changes(&first, &next).is_err());
             assert!(pool.changes(&other, &first).is_err());
