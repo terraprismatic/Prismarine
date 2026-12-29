@@ -56,9 +56,50 @@ enum Screen {
     Directory,
     Form {
         public: bool,
-        submit: bool,
+        focus: FormFocus,
     },
     Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormFocus {
+    Name,
+    Spectators,
+    Submit,
+    Back,
+}
+
+impl FormFocus {
+    fn navigate(self, pressed: u8) -> Self {
+        use FormFocus::*;
+        match self {
+            Submit if pressed & (LEFT | RIGHT) != 0 => Back,
+            Back if pressed & (LEFT | RIGHT) != 0 => Submit,
+            _ => {
+                let row = match self {
+                    Name => 0,
+                    Spectators => 1,
+                    Submit | Back => 2,
+                };
+                [Name, Spectators, Submit][step(row, 3, pressed)]
+            }
+        }
+    }
+}
+
+// UI preferences only until the room service supports spectators.
+struct SpectatorPreferences {
+    public: bool,
+    private: bool,
+}
+
+impl Default for SpectatorPreferences {
+    fn default() -> Self {
+        Self {
+            public: true,
+            private: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +121,7 @@ struct Menu {
     pointer: pointer::Pointer,
     scroll_ticks: u8,
     pending: Option<(Pending, Instant)>,
+    spectators: SpectatorPreferences,
     public_title: String,
     private_name: Option<String>,
     editor: Option<Box<Editor>>,
@@ -206,7 +248,7 @@ impl Menu {
                 }
                 self.screen = Screen::Form {
                     public,
-                    submit: true,
+                    focus: FormFocus::Submit,
                 };
                 None
             }
@@ -214,22 +256,32 @@ impl Menu {
         true
     }
 
-    fn form_input(&mut self, public: bool, submit: bool, pressed: u8) -> Option<LobbyAction> {
-        if pressed & BACK != 0 {
+    fn form_input(&mut self, public: bool, focus: FormFocus, pressed: u8) -> Option<LobbyAction> {
+        use FormFocus::*;
+        if pressed & BACK != 0 || (pressed & SHOT != 0 && focus == Back) {
             self.screen = if public {
                 Screen::Directory
             } else {
                 Screen::Main(1)
             };
         } else if pressed & SHOT != 0 {
+            if focus == Spectators {
+                let allowed = if public {
+                    &mut self.spectators.public
+                } else {
+                    &mut self.spectators.private
+                };
+                *allowed = !*allowed;
+                return None;
+            }
             let text = self.form_text(public).to_owned();
-            if !submit || !editor::valid(&text) {
+            if focus == Name || !editor::valid(&text) {
                 self.editor = Some(Box::new(Editor::new(text)));
                 self.screen = Screen::Form {
                     public,
-                    submit: false,
+                    focus: Name,
                 };
-                if submit {
+                if focus == Submit {
                     self.notice = Some("Enter a name first.");
                 }
             } else if public {
@@ -245,10 +297,10 @@ impl Menu {
                     self.notice = Some("Named rooms offline. Could not save this name.");
                 }
             }
-        } else if pressed & (UP | DOWN) != 0 {
+        } else if pressed & (UP | DOWN | LEFT | RIGHT) != 0 {
             self.screen = Screen::Form {
                 public,
-                submit: !submit,
+                focus: focus.navigate(pressed),
             };
         }
         None
@@ -266,7 +318,7 @@ impl Menu {
         } else if list.cursor == list.rows.len() {
             self.screen = Screen::Form {
                 public: true,
-                submit: false,
+                focus: FormFocus::Name,
             };
             return refreshing.then_some(LobbyAction::Cancel);
         } else if !refreshing {
@@ -355,7 +407,7 @@ impl Menu {
                             self.private_name.get_or_insert_with(last_room);
                             self.screen = Screen::Form {
                                 public: false,
-                                submit: false,
+                                focus: FormFocus::Name,
                             };
                         }
                         _ => return (true, Some(LobbyAction::Queue)),
@@ -365,7 +417,7 @@ impl Menu {
                 }
                 None
             }
-            Screen::Form { public, submit } => self.form_input(public, submit, pressed),
+            Screen::Form { public, focus } => self.form_input(public, focus, pressed),
             Screen::Directory => self.directory_input(pressed),
             _ => None,
         };

@@ -100,9 +100,10 @@ footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding
   --light: color-mix(in srgb, var(--secondary) 62%, white);
   color: var(--ink);
   position: absolute; left: 50%; top: 254px; transform: translate(-50%, -50%);
-  width: 480px; height: 272px; padding: 12px 19px; isolation: isolate;
+  width: 480px; height: 341px; padding: 12px 19px; isolation: isolate;
   background: var(--glass); font: var(--body); filter: drop-shadow(0 6px 10px #0006);
 }
+main:not(.forms) .panel { top: 94px; transform: translateX(-50%) }
 .forms .panel { width: 332px; height: 216px; padding: 12px 20px }
 .panel::before, .panel::after, .trim { position: absolute; pointer-events: none; z-index: -1 }
 .trim { overflow: visible; display: none }
@@ -113,7 +114,7 @@ footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding
 .grid { display: grid; grid-template-columns: 32% 35% 24% 9%; align-items: center; text-align: left; padding: 0 8px; width: calc(100% - 7px) }
 .columns { height: 23px; color: var(--accent); font-size: 10px; letter-spacing: 1px; text-transform: uppercase }
 .grid > :last-child { text-align: center }
-.rows { position: relative; height: 138px; touch-action: pan-y }
+.rows { position: relative; height: 207px; touch-action: pan-y }
 .row { height: 23px; position: relative; border-bottom: 1px solid #ffffff14 }
 .row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 4px }
 .row .players { color: var(--tint); display: flex; align-items: center; gap: 5px; min-width: 0 }
@@ -127,7 +128,7 @@ footer { font-size: 13px; color: #51585b; border-top: 1px solid #ccd1ca; padding
 .thumb { position: absolute; left: 3px; width: 2px; background: var(--accent) }
 .note { color: var(--tint); height: 29px; display: flex; align-items: center; white-space: nowrap }
 .actions { gap: 8px; justify-content: flex-start }
-.actions small { margin-left: auto; color: var(--tint); font-size: 11px }
+
 .action { padding: 0 13px; height: 25px; background: var(--raised); color: white; border: 1px solid var(--edge-color) }
 .action:hover, .action.hot, .action:focus-visible { background: var(--accent); color: var(--shade); border-color: var(--accent) }
 .sub { margin: 0; color: var(--tint); line-height: 26px }
@@ -143,7 +144,8 @@ form .note { height: 29px; font-size: 11px }
 .type-a { --title: italic bold 21px/1 'Palatino Linotype', Georgia, serif; --body: bold 12px/1.2 Candara, 'Trebuchet MS', sans-serif }
 .type-b { --title: italic 750 19px/1 Bahnschrift, 'Arial Black', sans-serif; --case: uppercase; --spacing: 1px; --body: 500 12px/1.2 Bahnschrift, Arial, sans-serif }
 .type-c { --title: bold 18px/1 'Segoe Print', cursive; --body: 12px/1.2 'Trebuchet MS', sans-serif }
-.type-d { --title: bold 17px/1 'Cascadia Mono', Consolas, monospace; --case: uppercase; --spacing: 1px; --body: 12px/1.2 Tahoma, sans-serif }
+.type-d { --title: bold 17px/1 'Cascadia Mono', Consolas, monospace; --case: uppercase; --spacing: 1px; --body: 500 12px/1.2 Bahnschrift, Arial, sans-serif }
+.type-d form .note { font-size: inherit }
 
 .type-pixel { --body: bold 12px/1.2 Consolas, monospace; --title: bold 16px/1 monospace }
 .type-pixel h2 { color: transparent !important; background: var(--lettering) no-repeat left center; text-shadow: none !important; font-size: 0; width: var(--heading-width); height: 14px; image-rendering: pixelated }
@@ -157,7 +159,7 @@ form .note { height: 29px; font-size: 11px }
 .a .lace { display: block; width: 220px; top: -19px; left: calc(50% - 110px); height: 38px }
 .a .pendant { display: block; width: 112px; bottom: -19px; left: calc(50% - 56px); height: 34px }
 .a .row.selected { background: linear-gradient(90deg, var(--focus), var(--wash) 80%, transparent); box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line) }
-.a .row.selected::before { content: ''; position: absolute; left: -3px; width: 6px; height: 6px; transform: rotate(45deg); background: var(--secondary); box-shadow: 0 0 7px var(--secondary) }
+.a .row.selected::before, .d .row.selected::before { content: ''; position: absolute; left: -3px; width: 6px; height: 6px; transform: rotate(45deg); background: var(--secondary) }
 .a .action { border-radius: 11px 2px; border-color: var(--accent); background: var(--raised) }
 .a .action:is(:hover, .hot, :focus-visible) { background: var(--accent) }
 
@@ -186,17 +188,24 @@ form .note { height: 29px; font-size: 11px }
 .c .action, .c .name { border-radius: 15px }
 .c .action { background: var(--raised); border-color: var(--edge-color) }
 .c .action:is(:hover, .hot, :focus-visible) { background: var(--secondary); border-color: var(--secondary) }
-.c .actions small { margin-right: 108px }
 
-/* D · Starcade — two-tone stepped edges, sprite stars and a pixel cursor. */
-.d .panel { background: var(--glass); box-shadow: 0 -3px var(--accent), 0 3px var(--petal), -3px 0 var(--accent), 3px 0 var(--petal), 0 -6px var(--shade), -6px 0 var(--shade), 6px 0 var(--shade), 0 6px var(--shade), 3px 8px var(--shade) }
+
+/* D · Starcade — two-tone stepped edges, sprite stars and a diamond cursor. */
+.d .panel { filter: none }
+.d .panel::after {
+  content: ''; inset: -2px; border: 2px solid;
+  border-color: var(--accent) var(--secondary) var(--secondary) var(--accent);
+  clip-path: polygon(2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px,
+    100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%,
+    2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px), 0 2px, 2px 2px);
+}
 .d .panel::before { content: ''; inset: 4px; border: 1px solid var(--line) }
 .d .stars { display: block; color: var(--secondary); right: 13px; top: -16px; width: 74px; height: 27px }
 .d .head { border-bottom: 2px dotted var(--line) }
 .d h2 { text-shadow: 2px 2px var(--petal) }
 .d .row:nth-child(odd) { background: var(--wash) }
 .d .row.selected { background: color-mix(in srgb, var(--secondary) 22%, var(--base)); box-shadow: inset 0 -1px var(--secondary), inset 0 1px var(--secondary); color: white }
-.d .row.selected::before { content: ''; position: absolute; left: -6px; width: 10px; height: 14px; background: var(--accent); clip-path: polygon(0 0,30% 0,30% 15%,60% 15%,60% 30%,80% 30%,80% 45%,100% 45%,100% 60%,80% 60%,80% 75%,60% 75%,60% 90%,30% 90%,30% 100%,0 100%) }
+
 .d .action { box-shadow: inset -2px -2px #0004, inset 2px 2px #fff3, 2px 2px var(--shade); border: 0; font-weight: bold }
 
 /* Keep the focus cues, but pare back the frame and remove the illustrations. */
@@ -213,8 +222,8 @@ form .note { height: 29px; font-size: 11px }
 .simple .c .columns { background: transparent }
 .simple .c .row.selected { box-shadow: none }
 .simple .c .count { padding: 0 }
-.simple .c .actions small { margin: 0 0 0 auto }
-.simple .d .panel { box-shadow: inset 0 0 0 2px var(--edge-color), 3px 3px var(--shade) }
+.simple .d .panel::after, .simple .d .panel::before { display: block }
+.simple .d .panel::before { border-color: var(--accent) }
 .simple .d .head { border-bottom: 1px solid var(--rule) }
 .simple .d .row:not(.selected) { background: none }
 .simple .d .row.selected { box-shadow: none }
@@ -271,7 +280,7 @@ form .note { height: 29px; font-size: 11px }
 <header>
   <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#164748" d="M20 0 39 15 20 40 1 15Z"/><path fill="#64ceb3" d="M20 0 27 15 20 40 1 15Z"/><path fill="#b43860" d="M20 0 27 15 39 15Z"/><path fill="#f8f5ed" d="M20 0 13 15 20 40 18 15 27 15Z"/></svg>
   <h1>Prismarine <i>Room studies</i></h1>
-  <p>Offline mockups · Shared selection and text · No game connection</p>
+  <p>Default: simplified Starcade on Gilded Grove · Offline mockups</p>
 </header>
 <div class="bar">
 <nav aria-label="Preview settings">
@@ -279,17 +288,17 @@ form .note { height: 29px; font-size: 11px }
     <button data-screen="list">Public rooms</button><button data-screen="create">Create public</button><button data-screen="private">Private room</button>
   </div>
   <div class="controls">
-    <label>View <select id="view"><option value="all">All four</option><option value="a">A · Moonlace</option><option value="b">B · Slipstream</option><option value="c">C · Lotus</option><option value="d">D · Starcade</option></select></label>
+    <label>View <select id="view"><option value="all">Compare all styles</option><option value="a">A · Moonlace</option><option value="b">B · Slipstream</option><option value="c">C · Lotus</option><option value="d" selected>D · Starcade</option></select></label>
     <label>Type <select id="type">
-      <option value="">Original pairings</option>
+      <option value="">Style defaults</option>
       <optgroup label="Block lettering">
         <option value="pixel">Pixel / Consolas</option>
         <option value="heavy">Arial Black / Tahoma</option>
         <option value="impact">Impact / Franklin</option>
       </optgroup>
-      <optgroup label="Originals">
+      <optgroup label="Style pairings">
         <option value="a">A · Palatino / Candara</option><option value="b">B · Bahnschrift</option>
-        <option value="c">C · Segoe Print / Trebuchet</option><option value="d">D · Cascadia / Tahoma</option>
+        <option value="c">C · Segoe Print / Trebuchet</option><option value="d">D · Cascadia / Bahnschrift</option>
       </optgroup>
     </select></label>
     <label>Backdrop <select id="backdrop"><option value="game">UDoALG</option><option value="art">Illustration</option><option value="plain">Plain</option></select></label>
@@ -309,7 +318,7 @@ form .note { height: 29px; font-size: 11px }
 </nav>
 </div>
 <main></main>
-<footer><span>Pick a title to isolate a frame. A–D switch styles · Esc returns · ↑↓ rooms · ←→ actions · Enter selects</span><span>640 × 480 · UDoALG menu screenshot © Team Shanghai Alice</span></footer>
+<footer><span>Use View or a preview title to compare styles · A–D switch styles · ↑↓ rooms · ←→ actions · Enter selects</span><span>640 × 480 · UDoALG menu screenshot © Team Shanghai Alice</span></footer>
 <template id="study">
   <article>
     <div class="caption"><button><b></b><strong></strong></button><span></span><span class="size"></span></div>
@@ -341,7 +350,7 @@ form .note { height: 29px; font-size: 11px }
             <div class="columns grid"><span>Room</span><span>Player(s)</span><span>Version</span><span>Seats</span></div>
             <div class="rows"><button class="track" aria-label="Scroll rooms"><span class="thumb"></span></button></div>
             <div class="note"></div>
-            <div class="actions"><button class="action create">+ Create Room</button><button class="action refresh">Refresh</button><small></small></div>
+            <div class="actions"><button class="action create">+ Create Room</button><button class="action refresh">Refresh</button></div>
           </div>
           <form hidden>
             <p class="sub"></p>
@@ -360,7 +369,7 @@ const designs = [
   ['a', 'Moonlace', 'Palatino Linotype + Candara'],
   ['b', 'Slipstream', 'Bahnschrift'],
   ['c', 'Lotus', 'Segoe Print + Trebuchet MS'],
-  ['d', 'Starcade', 'Cascadia Mono + Tahoma']
+  ['d', 'Starcade', 'Cascadia Mono + Bahnschrift']
 ];
 // Each row is a five-bit mask. Draw the three headings once, without a web font.
 function pixelTitle(title) {
@@ -398,7 +407,7 @@ const setting = id => document.getElementById(id);
 const view = setting('view');
 const type = setting('type');
 const zoom = setting('zoom');
-const visible = 6;
+const visible = 9;
 const fields = { create: { text: 'Evening practice', allow: true }, private: { text: 'Moonlit Garden', allow: false } };
 let screenId = 'list', cursor = 0, topRow = 0, action = '', message = '';
 
@@ -527,7 +536,6 @@ function directory(study) {
   find('.directory .note').textContent = message || hint;
   find('.directory .note').classList.toggle('warn', !message && !action && !!patch);
   for (const button of ['create', 'refresh']) find('.' + button).classList.toggle('hot', action === button);
-  find('.actions small').textContent = `${topRow + 1}–${topRow + visible} of ${rooms.length}`;
 }
 function form(study) {
   const find = selector => study.querySelector(selector);
@@ -576,7 +584,7 @@ function draw() {
     study.querySelector('.panel').className = `panel type-${font}`;
     study.querySelector('h2').textContent = titles[screenId];
     study.querySelector('.caption span').textContent = designs.find(([key]) => key === font)?.[2] ?? type.selectedOptions[0].textContent;
-    study.querySelector('.size').textContent = list ? '480 × 272' : '332 × 216';
+    study.querySelector('.size').textContent = list ? '480 × 341' : '332 × 216';
     study.querySelector('.directory').hidden = !list;
     study.querySelector('form').hidden = list;
     if (list) directory(study); else form(study);

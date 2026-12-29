@@ -18,7 +18,7 @@ import uuid
 PROFILE = Path('ShanghaiAlice/th19')
 LOG = Path('modules/prismarine-lab.jsonl')
 MODES = {640: 3, 1280: 5}
-DEFAULT_STEPS = (5, 7, 11, 12, 14, 20, 22, 24, 26, 30, 33, 34, 36, 37)
+DEFAULT_STEPS = (5, 7, 11, 12, 14, 22, 27, 28, 30, 33, 35, 39, 41, 44, 46, 48, 49)
 TIMEOUT = 85
 
 

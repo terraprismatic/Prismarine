@@ -12,6 +12,7 @@ use windows::{
 pub(crate) struct Panel {
     fills: Vec<([i32; 4], u32)>,
     labels: Vec<Label>,
+    cursor: Option<(i32, i32, u32)>,
 }
 
 struct Label {
@@ -22,11 +23,29 @@ struct Label {
     color: u32,
     text: String,
     caret: Option<usize>,
+    heading: bool,
 }
 
 impl Panel {
     pub(crate) fn fill(&mut self, area: [i32; 4], argb: u32) {
         self.fills.push((area, argb));
+    }
+
+    pub(crate) fn diamond(&mut self, x: i32, y: i32, color: u32) {
+        self.cursor = Some((x, y, color));
+    }
+
+    pub(crate) fn heading(&mut self, x: i32, y: i32, width: i32, color: u32, title: &str) {
+        self.labels.push(Label {
+            x,
+            y,
+            width,
+            size: 17,
+            color,
+            text: title.to_ascii_uppercase(),
+            caret: None,
+            heading: true,
+        });
     }
 
     pub(crate) fn text(
@@ -46,6 +65,7 @@ impl Panel {
             color,
             text: text.into(),
             caret: None,
+            heading: false,
         });
     }
 
@@ -54,14 +74,15 @@ impl Panel {
             x,
             y,
             width,
-            size: 16,
+            size: 13,
             color: 0xffffffff,
             text: text.into(),
             caret,
+            heading: false,
         });
     }
 
-    pub(super) fn paint(&self, width: u32, height: u32) -> Option<Vec<u32>> {
+    pub(crate) fn paint(&self, width: u32, height: u32) -> Option<Vec<u32>> {
         let mut pixels = vec![0; (width * height) as usize];
         let scale_x = |x: i32| (x * width as i32 + 320) / 640;
         let scale_y = |y: i32| (y * height as i32 + 240) / 480;
@@ -78,6 +99,20 @@ impl Panel {
                     for dst in target {
                         *dst = over(*dst, color, color >> 24);
                     }
+                }
+            }
+        }
+        // Rasterize the rotated 6px square at output resolution, not as a scaled sprite.
+        if let Some((x, y, color)) = self.cursor {
+            let radius = 3.0 * std::f32::consts::SQRT_2 * height as f32 / 480.0;
+            let (cx, cy) = (scale_x(x), scale_y(y));
+            let r = radius.ceil() as i32;
+            for py in (cy - r).max(0)..(cy + r).min(height as i32) {
+                for px in (cx - r).max(0)..(cx + r).min(width as i32) {
+                    let d = ((px - cx) as f32 + 0.5).abs() + ((py - cy) as f32 + 0.5).abs();
+                    let coverage = (radius + 0.5 - d).clamp(0.0, 1.0);
+                    let dst = &mut pixels[py as usize * stride + px as usize];
+                    *dst = over(*dst, color, (coverage * 255.0) as u32);
                 }
             }
         }
@@ -107,7 +142,7 @@ impl Panel {
                         && (cx..cx + scale_x(2)).contains(&(i as i32))
                         && (h / 8..h * 7 / 8).contains(&(y as i32))
                     {
-                        *dst = 0xff62ffdc;
+                        *dst = 0xffffdb7c;
                     }
                 }
             }
@@ -220,7 +255,7 @@ impl Mask {
                 0,
                 0,
                 0,
-                if label.size >= 16 { 600 } else { 500 },
+                if label.heading { 700 } else { 500 },
                 0,
                 0,
                 0,
@@ -229,7 +264,11 @@ impl Mask {
                 CLIP_DEFAULT_PRECIS,
                 ANTIALIASED_QUALITY,
                 0,
-                w!("Segoe UI"),
+                if label.heading {
+                    w!("Cascadia Mono")
+                } else {
+                    w!("Bahnschrift")
+                },
             );
             if font.is_invalid() {
                 return None;
@@ -239,6 +278,7 @@ impl Mask {
                 let _ = DeleteObject(font.into());
                 return None;
             }
+            SetTextCharacterExtra(self.dc, if label.heading { (size + 8) / 17 } else { 0 });
             let caret = label.caret.map(|at| {
                 let mut extent = SIZE::default();
                 let prefix = label.text[..at].encode_utf16().count();

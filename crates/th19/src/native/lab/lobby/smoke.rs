@@ -35,38 +35,50 @@ fn screen(menu: &Menu) -> &'static str {
         }
         Screen::Form {
             public: true,
-            submit: false,
+            focus: FormFocus::Name,
         } => "host",
         Screen::Form {
             public: false,
-            submit: false,
+            focus: FormFocus::Name,
         } => "name",
         Screen::Form {
+            public,
+            focus: FormFocus::Spectators,
+        } => {
+            let allowed = if public {
+                menu.spectators.public
+            } else {
+                menu.spectators.private
+            };
+            if allowed { "allowed" } else { "disallowed" }
+        }
+        Screen::Form {
             public: true,
-            submit: true,
+            focus: FormFocus::Submit,
         } if menu.notice.is_some() => "unavailable",
         Screen::Form {
             public: false,
-            submit: true,
+            focus: FormFocus::Submit,
         } if menu.notice.is_some() => "unlisted",
         Screen::Form {
             public: true,
-            submit: true,
-        } => "publish",
+            focus: FormFocus::Submit,
+        } if !menu.spectators.public => "publish",
         Screen::Form {
             public: false,
-            submit: true,
-        } => "join",
+            focus: FormFocus::Submit,
+        } if menu.spectators.private => "join",
         Screen::Directory if menu.directory.preview => {
             let list = &menu.directory;
             match list.cursor {
                 n if n == list.rows.len() => "create",
-                0 if menu.notice.is_some() => "offline",
+                n if n == list.rows.len() + 1 => "refresh",
+                0 if list.top == 0 && menu.notice.is_some() => "offline",
+                0 if list.top == 0 => "list",
                 1 => "patched",
                 2 => "full",
-                6 if list.top == 1 => "scrolled",
-                7 if list.top == 2 => "scrolled",
-                _ => "list",
+                9 if list.top == 1 => "scrolled",
+                _ => "rooms",
             }
         }
         _ => "unexpected",
@@ -90,12 +102,21 @@ const STEPS: &[(u32, &str, u8)] = &[
     (2, "offline", DOWN),
     (2, "patched", DOWN),
     (2, "full", DOWN),
-    (2, "list", DOWN),
-    (2, "list", DOWN),
-    (2, "list", DOWN),
+    (2, "rooms", DOWN),
+    (2, "rooms", DOWN),
+    (2, "rooms", DOWN),
+    (2, "rooms", DOWN),
+    (2, "rooms", DOWN),
+    (2, "rooms", DOWN),
     (2, "scrolled", DOWN),
+    (2, "list", UP),
+    (2, "scrolled", RIGHT),
+    (2, "refresh", UP),
     (2, "scrolled", LEFT),
     (2, "create", SHOT),
+    (2, "host", DOWN),
+    (2, "allowed", SHOT),
+    (2, "disallowed", UP),
     (2, "host", SHOT),
     (2, "typing", RIGHT),
     (2, "typed", SHOT),
@@ -104,6 +125,9 @@ const STEPS: &[(u32, &str, u8)] = &[
     (2, "create", BOMB),
     (2, "public", DOWN),
     (2, "private", SHOT),
+    (2, "name", DOWN),
+    (2, "disallowed", SHOT),
+    (2, "allowed", UP),
     (2, "name", SHOT),
     (2, "typing", RIGHT),
     (2, "typed", SHOT),

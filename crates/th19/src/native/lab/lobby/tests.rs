@@ -7,6 +7,47 @@ fn press(menu: &mut Menu, sample: u8) -> Option<LobbyAction> {
 }
 
 #[test]
+fn starcade_renders_at_both_menu_resolutions() {
+    let mut menu = Menu {
+        screen: Screen::Directory,
+        ..Default::default()
+    };
+    menu.directory.preview(Instant::now());
+    menu.public_title = "Evening practice".into();
+    menu.private_name = Some("Moonlit Garden".into());
+    for scale in [1, 2] {
+        for screen in [
+            Screen::Directory,
+            Screen::Form {
+                public: true,
+                focus: FormFocus::Spectators,
+            },
+            Screen::Form {
+                public: false,
+                focus: FormFocus::Name,
+            },
+        ] {
+            menu.screen = screen;
+            let panel = menu.page().unwrap().panel.unwrap();
+            let pixels = panel.paint(640 * scale, 480 * scale).unwrap();
+            let at = |x: u32, y: u32| pixels[((y * scale * 640 + x) * scale) as usize];
+            let (left, top, right, bottom) = if screen == Screen::Directory {
+                assert_eq!(at(99, 176), 0xffffadc1);
+                assert_eq!(at(94, 176) >> 24, 235);
+                (80, 94, 560, 435)
+            } else {
+                (154, 146, 486, 362)
+            };
+            assert_eq!(at(left - 3, top), 0);
+            assert_eq!(at(left, top - 2), 0xffffdb7c);
+            assert_eq!(at(left + 4, top + 4), 0xffffdb7c);
+            assert_eq!(at(right, top), 0xffffadc1);
+            assert_eq!(at(left, bottom + 2), 0);
+        }
+    }
+}
+
+#[test]
 fn held_shot_cannot_cross_a_screen() {
     let mut menu = Menu {
         selected: true,
@@ -72,13 +113,15 @@ fn preview_rooms_cannot_join_and_back_restores_each_level() {
             assert_eq!(press(&mut menu, SHOT), None);
             press(&mut menu, DOWN);
         }
+        assert_eq!(menu.directory.cursor, 0);
+        press(&mut menu, LEFT);
         assert_eq!(menu.directory.cursor, menu.directory.rows.len());
         press(&mut menu, SHOT);
         assert_eq!(
             menu.screen,
             Screen::Form {
                 public: true,
-                submit: false
+                focus: FormFocus::Name
             }
         );
         for screen in [
@@ -96,12 +139,37 @@ fn preview_rooms_cannot_join_and_back_restores_each_level() {
 }
 
 #[test]
+fn spectator_preferences_are_independent_and_back_never_submits() {
+    let mut menu = Menu::default();
+    assert!(menu.spectators.public && !menu.spectators.private);
+    for public in [false, true] {
+        menu.screen = Screen::Form {
+            public,
+            focus: FormFocus::Name,
+        };
+        for key in [DOWN, SHOT, DOWN, RIGHT, SHOT] {
+            assert_eq!(press(&mut menu, key), None);
+        }
+        assert_eq!(
+            menu.screen,
+            if public {
+                Screen::Directory
+            } else {
+                Screen::Main(1)
+            }
+        );
+        assert!(menu.spectators.private);
+        assert_eq!(menu.spectators.public, !public);
+    }
+}
+
+#[test]
 fn only_public_text_can_reach_the_host_action() {
     for public in [true, false] {
         let mut menu = Menu {
             screen: Screen::Form {
                 public,
-                submit: false,
+                focus: FormFocus::Name,
             },
             ..Default::default()
         };
@@ -177,7 +245,7 @@ fn failed_refresh_cannot_join_old_rows_and_failed_host_schedules_reload() {
     assert_eq!(press(&mut menu, SHOT), Some(LobbyAction::Browse));
     menu.screen = Screen::Form {
         public: true,
-        submit: true,
+        focus: FormFocus::Submit,
     };
     menu.reply(&LobbyAction::Host("Room".into()), LobbyReply::Failed, now);
     press(&mut menu, CHARGE);

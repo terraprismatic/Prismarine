@@ -1,5 +1,7 @@
 //! Map focused client clicks into the same 4:3 inner view as the panel renderer.
-use super::{Directory, LobbyAction, Menu, Pending, SHOT, Screen, directory::VISIBLE};
+use super::{
+    Directory, FormFocus, LobbyAction, Menu, Pending, SHOT, Screen, directory::VISIBLE, view,
+};
 use windows::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::ScreenToClient,
@@ -54,29 +56,33 @@ impl Pointer {
     }
 }
 
+fn hit([left, top, w, h]: view::Rect, x: i32, y: i32) -> bool {
+    (left..left + w).contains(&x) && (top..top + h).contains(&y)
+}
+
 impl Directory {
     fn click(&mut self, x: i32, y: i32) -> bool {
         let n = self.rows.len();
-        let target = match (x, y) {
-            (48..191, 390..420) => n,
-            (201..295, 390..420) => n + 1,
-            (45..584, 169..337) => {
-                let row = self.top + (y as usize - 169) / 28;
-                if row >= n {
-                    return false;
-                }
-                row
-            }
-            (584..603, 169..337) if n > VISIBLE => {
-                self.top = (y as usize - 169) * (n - VISIBLE) / 167;
-                self.cursor = self.cursor.clamp(self.top, self.top + VISIBLE - 1);
+        let target = if hit(view::CREATE, x, y) {
+            n
+        } else if hit(view::REFRESH, x, y) {
+            n + 1
+        } else if hit(view::ROWS, x, y) {
+            let row = self.top + ((y - view::ROWS[1]) / view::ROW_HEIGHT) as usize;
+            if row >= n {
                 return false;
             }
-            _ => return false,
+            row
+        } else if n > VISIBLE && hit(view::TRACK, x, y) {
+            let span = (view::TRACK[3] - 1) as usize;
+            self.top = ((y - view::TRACK[1]) as usize * (n - VISIBLE) + span / 2) / span;
+            self.focus(self.cursor.clamp(self.top, self.top + VISIBLE - 1));
+            return false;
+        } else {
+            return false;
         };
-        self.moved = true;
         let activate = target >= n || target == self.cursor;
-        self.cursor = target;
+        self.focus(target);
         activate
     }
 }
@@ -86,8 +92,7 @@ impl Menu {
         if let Some((op, _)) = self.pending
             && op != Pending::Browse
         {
-            return ((140..238).contains(&x) && (264..294).contains(&y))
-                .then_some(LobbyAction::Cancel);
+            return hit(view::CANCEL, x, y).then_some(LobbyAction::Cancel);
         }
         if self.editor.is_some() {
             return None;
@@ -101,14 +106,19 @@ impl Menu {
                     None
                 }
             }
-            Screen::Form { public, .. } => match (x, y) {
-                (112..528, 232..272) => {
-                    self.notice = None;
-                    self.form_input(public, false, SHOT)
-                }
-                (112..251, 337..367) => self.form_input(public, true, SHOT),
-                _ => None,
-            },
+            Screen::Form { public, .. } => {
+                let (_, focus) = [
+                    (view::FIELD, FormFocus::Name),
+                    (view::SPECTATORS, FormFocus::Spectators),
+                    (view::SUBMIT, FormFocus::Submit),
+                    (view::BACK, FormFocus::Back),
+                ]
+                .into_iter()
+                .find(|(rect, _)| hit(*rect, x, y))?;
+                self.notice = None;
+                self.screen = Screen::Form { public, focus };
+                self.form_input(public, focus, SHOT)
+            }
             _ => None,
         }
     }
@@ -134,12 +144,36 @@ mod tests {
     fn select_before_join_and_scroll_by_track() {
         let mut list = Directory::default();
         list.preview(std::time::Instant::now());
-        assert!(!list.click(100, 215));
+        assert!(!list.click(107, 188));
         assert_eq!(list.cursor, 1);
-        assert!(list.click(100, 215));
-        assert!(!list.click(590, 336));
+        assert!(list.click(107, 188));
+        assert!(!list.click(107, 371));
+        assert_eq!(list.cursor, 8);
+        assert!(!list.click(107, 372));
+        assert!(!list.click(538, 351));
         assert_eq!(list.top, list.rows.len() - VISIBLE);
-        assert!(list.click(66, 400));
+        assert!(!list.click(107, 371));
+        assert_eq!(list.cursor, 9);
+        assert!(list.click(120, 412));
         assert_eq!(list.cursor, list.rows.len());
+        assert!(list.click(230, 412));
+        assert_eq!(list.cursor, list.rows.len() + 1);
+        list.navigate(super::super::UP);
+        assert_eq!(list.cursor, 9);
+    }
+
+    #[test]
+    fn form_clicks_toggle_only_the_target_and_back_exits() {
+        let mut menu = Menu {
+            screen: Screen::Form {
+                public: false,
+                focus: FormFocus::Name,
+            },
+            ..Menu::default()
+        };
+        assert_eq!(menu.click(180, 282), None);
+        assert!(menu.spectators.private);
+        assert_eq!(menu.click(320, 334), None);
+        assert_eq!(menu.screen, Screen::Main(1));
     }
 }

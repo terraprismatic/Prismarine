@@ -97,9 +97,13 @@ Choose **Play in TH19 → Prismarine → Play Matches**.
 - **Public Rooms → Create Room**: edit your title, accept, then confirm
   Create Room. Use up to 24 ASCII letters, digits, spaces, dots, hyphens
   or underscores. Leading and trailing spaces aren't accepted.
-- **Public Rooms** shows other versions too. Select a room to see why it
-  can't be joined. The live list refreshes every seven seconds. The launcher
-  rechecks the selected listing before joining.
+- **Public Rooms** shows nine rooms at a time, including other versions.
+  Up/down wrap through rooms; left/right select Create Room or Refresh.
+  Select a room to see why it can't be joined. The live list refreshes every
+  seven seconds. The launcher rechecks the selected listing before joining.
+  Player names and seat counts are examples offline and unavailable live.
+- **Allow spectators** on the public and private forms is a preview control
+  only. Toggling it does not publish a spectator policy or enable watching.
 - **Quick Match** joins the first compatible listing or opens a public
   `Quick Match` room if none is available. If both players host at once,
   cancel one search and join from the browser. This is not a ranked queue.
