@@ -11,6 +11,7 @@ struct Menu {
     initialized: [bool; 2],
     tick: usize,
     last: Option<Selection>,
+    restore: Option<[Pick; 2]>,
     held: [u8; 2],
     focus_tap: [bool; 2],
     done: bool,
@@ -137,15 +138,42 @@ fn scripted(tick: usize, state: Selection, settings: Settings) -> u8 {
     if !tick.is_multiple_of(20) || state.ready[i] {
         return 0;
     }
-    let target = settings.picks[i];
-    let pick = state.picks[i];
+    move_toward(state.picks[i], settings.picks[i]).unwrap_or(1)
+}
+
+fn move_toward(pick: Pick, target: Pick) -> Option<u8> {
     if pick.character != target.character {
-        scripted_direction(pick.character, target.character)
+        Some(scripted_direction(pick.character, target.character))
     } else if pick.card != target.card {
         let distance = (target.card + Pick::CARD_COUNT - pick.card) % Pick::CARD_COUNT;
-        card_step(distance > Pick::CARD_COUNT / 2)
+        Some(card_step(distance > Pick::CARD_COUNT / 2))
     } else {
-        1
+        None
+    }
+}
+
+// Use ordinary synchronized cursor presses, never an automatic confirmation.
+// A fresh physical press or a stalled cursor returns control to the player.
+const RESTORE_END: usize = 120;
+
+impl Menu {
+    fn restore_input(&mut self, seat: usize, state: Selection, input: u8) -> u8 {
+        let Some(target) = self.restore else {
+            return input;
+        };
+        if self.tick < 30 {
+            return input;
+        }
+        let step = move_toward(state.picks[seat], target[seat]);
+        if step.is_none() || state.ready[seat] || self.tick >= RESTORE_END || input != 0 {
+            self.restore = None;
+            return input;
+        }
+        if self.tick.is_multiple_of(3) {
+            step.unwrap_or(0)
+        } else {
+            0
+        }
     }
 }
 
@@ -222,8 +250,10 @@ fn selection_tasks(base: usize) -> Option<Vec<(u32, usize, usize)>> {
 
 pub(super) fn return_to_menu(base: usize, tick: u32, winner: usize) -> Result<()> {
     if tick == 0 {
+        let restore = MENU.with_borrow(|m| m.last.filter(|s| s.ready == [true; 2]).map(|s| s.picks));
         MENU.set(Menu {
             returned: true,
+            restore,
             ..Menu::default()
         });
         hud::overlay(vec![
@@ -367,7 +397,12 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         if menu.tick == 0 && menu.returned {
             network::trial_cards(base, state.picks);
         }
-        if !settings.human && menu.tick == 100 && state.ready != [false; 2] {
+        let script_tick = if menu.returned {
+            menu.tick.saturating_sub(RESTORE_END)
+        } else {
+            menu.tick
+        };
+        if !settings.human && script_tick == 100 && state.ready != [false; 2] {
             return Err("unable to undo scripted selection");
         }
         let input = if settings.human {
@@ -381,8 +416,9 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
             }
             sample
         } else {
-            scripted(menu.tick, state, settings)
+            scripted(script_tick, state, settings)
         };
+        let input = menu.restore_input(settings.seat, state, input);
         let pair = network::select(settings, state, input)?;
         // Require a fresh press after entry. Releasing focus while a
         // direction is held must not change the character as well.
@@ -436,6 +472,52 @@ mod tests {
         }
         assert!(!dialogue_pulse(450, Some(0x880000), None));
         assert!(!dialogue_pulse(450, Some(0x800000), Some(1)));
+    }
+
+    #[test]
+    fn rematch_restores_every_pick_without_confirming() {
+        for seat in 0..2 {
+            for character in 0..GRID.len() as u8 {
+                for card in 0..Pick::CARD_COUNT {
+                    let target = Pick { character, card };
+                    let mut menu = Menu {
+                        restore: Some([target; 2]),
+                        ..Menu::default()
+                    };
+                    let mut state = Selection { picks: Pick::DEFAULTS, ready: [false; 2] };
+                    for tick in 0..RESTORE_END {
+                        menu.tick = tick;
+                        let key = menu.restore_input(seat, state, 0);
+                        let pick = &mut state.picks[seat];
+                        assert_eq!(buttons(*pick, false, key, menu.held[seat]), key);
+                        menu.held[seat] = key;
+                        match key {
+                            0 => (),
+                            72 => pick.card = (pick.card + Pick::CARD_COUNT - 1) % Pick::CARD_COUNT,
+                            136 => pick.card = (pick.card + 1) % Pick::CARD_COUNT,
+                            16 | 32 | 64 | 128 => {
+                                pick.character = GRID[pick.character as usize][key.trailing_zeros() as usize - 4];
+                            }
+                            _ => panic!("unexpected rematch button {key}"),
+                        }
+                    }
+                    assert_eq!(state.picks[seat], target);
+                    assert!(menu.restore.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn physical_navigation_cancels_rematch_restore() {
+        let mut menu = Menu {
+            restore: Some([Pick::DEFAULTS[1]; 2]),
+            tick: 30,
+            ..Menu::default()
+        };
+        let state = Selection { picks: Pick::DEFAULTS, ready: [false; 2] };
+        assert_eq!(menu.restore_input(0, state, 32), 32);
+        assert_eq!(menu.restore_input(0, state, 0), 0);
     }
 
     #[test]
