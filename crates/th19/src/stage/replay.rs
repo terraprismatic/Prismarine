@@ -791,6 +791,7 @@ impl Run {
                 return Err("expected four dedicated projectile pools");
             }
         }
+        let capture_us = capture_start.elapsed().as_micros() as u64;
         if recording {
             // No speculative allocation lifetime checks or rollback writes.
             if self.history.frames.len() >= 2 {
@@ -804,10 +805,10 @@ impl Run {
                 registry,
                 mode.network().unwrap(),
                 capture_start,
+                capture_us,
             );
         }
         let script_addr = base + 0x2374f0;
-        let capture_us = capture_start.elapsed().as_micros() as u64;
         if round.frame.is_multiple_of(240) {
             report(
                 json!({"event":"replay_search","combat":Combat::read(&stage,base).ok(),"frame":round.frame,"sprite_groups":animations::block_count(&stage),"capture_us":capture_us,"inputs":round.inputs,"searched":self.searched,"first_wrap":self.first_wrap,"retained_frames":self.history.frames.len(),"enemies":stage.enemies,"bullets":stage.bullets}),
@@ -866,7 +867,7 @@ impl Run {
         }
         if let Some(settings) = mode.network() {
             drop(live);
-            return self.network_update(memory, base, registry, settings, capture_start);
+            return self.network_update(memory, base, registry, settings, capture_start, capture_us);
         }
         let spawn_count: usize = self.births.iter().skip(1).map(Vec::len).sum();
         if mode.is_late()

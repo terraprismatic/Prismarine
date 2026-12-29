@@ -58,6 +58,23 @@ the lower median `total_us`. This implicates relative timing more than input
 frequency; these logs alone cannot separate network asymmetry, machine speed
 and pacing. Repeat the same picks and delay with host and guest reversed.
 
+### Locate the slowest gameplay window
+
+`verify-versus.py --pacing` scans contiguous 60-update windows independently
+for each seat and round. Update labels are one-based. Unlike the launcher's
+fixed windows, the slowest window can start at any update. Compare like ranges
+before comparing the peers. Times are elapsed microseconds per update.
+
+- `total_us` measures the rollback observer, including the launcher exchange.
+  `checkpoint_us` is a subset, from entering capture through schedule checks,
+  reading the live stage and any opening reservation. It excludes recaptures.
+- `interval_us` and `previous_forward_us` on the **next** tick measure the
+  interval between observer entries and the ordinary TH19 update respectively.
+  Subtract the observer and forward times from the interval for the residual.
+  This includes drawing, logging, scheduling and pacing, not just GPU work.
+- Missing measurements are unavailable, not zero. Don't add `local_read_us`
+  to these timings: the launcher and game measure overlapping wall time.
+
 ### Read the launcher pacing counters
 
 New builds append counters to each complete 60-advance `Frame` line in

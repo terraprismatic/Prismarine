@@ -397,6 +397,8 @@ fn pack_log(
                             | "depths"
                             | "worlds"
                             | "total_us"
+                            | "checkpoint_us"
+                            | "previous_forward_us"
                             | "interval_us"
                     )
                 });

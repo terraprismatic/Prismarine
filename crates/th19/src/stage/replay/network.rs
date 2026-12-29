@@ -1092,6 +1092,7 @@ impl Run {
         registry: &Mutex<Allocations>,
         settings: Settings,
         capture_start: Instant,
+        checkpoint_us: u64,
     ) -> Result<()> {
         let Settings {
             seat,
@@ -1236,6 +1237,10 @@ impl Run {
         // Include normal gameplay, display and frame pacing between
         // consecutive entries. The last interval ends at network_complete.
         let interval_us = capture_start.duration_since(session.last).as_micros() as u64;
+        // The first poll follows loading or another round, not a measured update.
+        let previous_forward_us = crate::native::PREVIOUS_FORWARD_US
+            .take()
+            .filter(|_| session.ticks != 0);
         session.last = capture_start;
         if settings.bridge.is_some() && script.ticks() != TEST_TICKS && session.ticks >= ROUND_LIMIT
         {
@@ -1591,7 +1596,8 @@ impl Run {
         report(
             json!({"event":"network_tick","frame":frame,"native_frame":now.frame,"index":plan.frame,"confirmed":plan.confirmed,
             "depths":plan.depths,"submitted":submitted,"next":plan.next,"live":now.inputs,"draws":draws.wrapping_sub(session.draws),
-            "worlds":worlds,"interval_us":interval_us,"total_us":capture_start.elapsed().as_micros() as u64}),
+            "worlds":worlds,"interval_us":interval_us,"previous_forward_us":previous_forward_us,
+            "checkpoint_us":checkpoint_us,"total_us":capture_start.elapsed().as_micros() as u64}),
         );
         Ok(())
     }

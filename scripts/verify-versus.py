@@ -143,6 +143,8 @@ def rounds(path, seat, pacing=False, *, allow_interrupted=False, observe=None):
                         raise ValueError(f"Selection changed after confirmation in {path}")
                     start["selection"] = selection
                 worlds, inputs, depth, intervals = [], [], [], []
+                work = []
+                previous_tick = None
             elif event in ("network_tick", "network_complete", *ROUND_RESULTS):
                 if not start:
                     raise ValueError(f"Missing round start in {path}")
@@ -172,6 +174,7 @@ def rounds(path, seat, pacing=False, *, allow_interrupted=False, observe=None):
                         print(f"P{seat+1} saw {len(positions)} distinct winner positions after round end")
                     if pacing:
                         report_pacing(seat, start.get("round", 1), intervals)
+                        report_pacing_window(seat, start.get("round", 1), intervals, work)
                         report_damage(seat, start.get("round", 1), damage)
                     damage.clear()
                     yield summary(seat, start, worlds, inputs, depth, row)
@@ -183,13 +186,18 @@ def rounds(path, seat, pacing=False, *, allow_interrupted=False, observe=None):
                 interval = row.get("interval_us")
                 # interval_us measures the time since the preceding poll.
                 # Associate it with that poll's work and skip the first sample.
-                if pacing and depth and type(interval) is int and interval > 0:
-                    intervals.append((interval, depth[-1], len(inputs)))
+                if pacing:
+                    if previous_tick is not None and type(interval) is int and interval > 0:
+                        intervals.append((interval, depth[-1], len(inputs)))
+                        work.append((previous_tick.get("total_us"), previous_tick.get("checkpoint_us"),
+                                     row.get("previous_forward_us")))
+                    previous_tick = row
                 inputs.append(word)
                 depth.append(row["depths"][seat])
     if start:
         if pacing:
             report_pacing(seat, start.get("round", 1), intervals)
+            report_pacing_window(seat, start.get("round", 1), intervals, work)
             report_damage(seat, start.get("round", 1), damage)
         yield summary(seat, start, worlds, inputs, depth, None)
     if not allow_interrupted and (reset or not last or last["event"] != "replay_end"
@@ -230,6 +238,44 @@ def report_pacing(seat, round_number, intervals):
         if group:
             long = sum(interval > 25_000 for interval in group)
             print(f"  {description}   {long}/{len(group)} over 25 ms ({long / len(group):.1%})")
+
+
+def report_pacing_window(seat, round_number, intervals, work):
+    label = f"P{seat + 1} round {round_number} pacing   slowest 60-update window"
+    size = 60
+    elapsed = 0
+    best = None
+    for end, (interval, _, update) in enumerate(intervals):
+        elapsed += interval
+        if end >= size:
+            elapsed -= intervals[end - size][0]
+        begin = end - size + 1
+        # The existing pacing labels are one-based; a gap means an interval is missing.
+        if begin >= 0 and update - intervals[begin][2] == size - 1:
+            if best is None or elapsed > best[0]:
+                best = elapsed, begin, end
+    if best is None:
+        print(f"{label}   no complete window")
+        return
+
+    elapsed, begin, end = best
+    first, last = intervals[begin][2], intervals[end][2]
+    rewinds = sum(depth > 0 for _, depth, _ in intervals[begin:end + 1])
+
+    def complete_sum(values):
+        if all(type(value) is int and value >= 0 for value in values):
+            return sum(values)
+        return None
+
+    observer, checkpoint, forward = map(complete_sum, zip(*work[begin:end + 1]))
+    outside = None if observer is None else elapsed - observer
+    residual = None if outside is None or forward is None else outside - forward
+    fields = [("interval_us", elapsed), ("observer total_us", observer),
+              ("outside observer_us", outside), ("checkpoint_us", checkpoint),
+              ("previous_forward_us", forward), ("residual after forward_us", residual)]
+    means = "   ".join(f"mean {name} {total / size:.2f}" if total is not None
+                      else f"mean {name} unavailable" for name, total in fields)
+    print(f"{label}   updates {first}-{last}   {means}   {rewinds} rewinds")
 
 
 def summary(seat, start, worlds, inputs, depth, finish):

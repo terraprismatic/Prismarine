@@ -53,6 +53,7 @@ mod lab;
 
 #[cfg(feature = "offline-lab")]
 thread_local! {
+    pub(crate) static PREVIOUS_FORWARD_US: Cell<Option<u64>> = const { Cell::new(None) };
     pub(crate) static WORLD_2_FACTORY: Cell<bool> = const { Cell::new(false) };
     pub(crate) static WORLD_2_FREE: Cell<usize> = const { Cell::new(0) };
 }
@@ -376,7 +377,10 @@ fn observe_update(base: usize, app: usize, step: impl FnOnce() -> i32) -> i32 {
         }
         #[cfg(feature = "trial-replay")]
         let _forward = profile::time(profile::Part::Forward);
-        return step();
+        let started = Instant::now();
+        let result = step();
+        PREVIOUS_FORWARD_US.set(Some(started.elapsed().as_micros() as u64));
+        return result;
     }
     if SAMPLES.load(Ordering::Relaxed) >= MAX_FRAME_REPORTS {
         return step();
