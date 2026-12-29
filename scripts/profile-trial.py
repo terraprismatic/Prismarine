@@ -1,7 +1,8 @@
 """Report capped replay profiling windows from a combined host/guest ZIP.
 
 Set PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 when running replay-trial.py
-with --profile to collect the optional capture and recapture breakdowns.
+with --profile to collect the optional capture and recapture breakdowns,
+including animation phases when available.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -20,6 +21,7 @@ RATES = {
 }
 CHECKPOINT_LANES = ('capture', 'recapture')
 COMPONENTS = ('core', 'ecl', 'animations', 'other')
+ANIMATION_PHASES = ('query', 'blocks', 'walk', 'effects', 'background', 'meshes', 'setup')
 ALLOC = ('forward_alloc', 'forward_free', 'resim_alloc', 'resim_free')
 
 
@@ -87,9 +89,23 @@ def summarize(windows):
             for lane in CHECKPOINT_LANES:
                 sample = row['checkpoint_components'][lane]
                 stats = checkpoints[lane]
-                stats['calls'] += nonnegative(sample['calls'])
+                calls = nonnegative(sample['calls'])
+                stats['calls'] += calls
                 for component in COMPONENTS:
                     stats[component] += nonnegative(sample['times_ns'][component])
+                if 'animation_ns' in sample:
+                    phases = sample['animation_ns']
+                    if not isinstance(phases, dict) or phases.keys() != set(ANIMATION_PHASES):
+                        raise ValueError(f'{lane} animation_ns must be an object with keys: '
+                                         + ', '.join(ANIMATION_PHASES))
+                    for phase in ANIMATION_PHASES:
+                        try:
+                            stats[phase] += nonnegative(phases[phase])
+                        except ValueError as error:
+                            raise ValueError(f'{lane} animation_ns.{phase}: {error}') from error
+                    if sum(phases.values()) != sample['times_ns']['animations']:
+                        raise ValueError(f'{lane} animation_ns must sum to times_ns.animations')
+                    stats['animation_calls'] += calls
         for task in row['tasks']:
             priority, occurrence, calls, total, maximum = task
             if type(priority) is not int:
@@ -142,6 +158,11 @@ def report(archive, expected_rounds=None):
             rates = '  '.join(f'{name}={stats[name] / calls / 1e6:.3f}' if calls
                               else f'{name}=n/a' for name in COMPONENTS)
             print(f'  {lane} components (ms/checkpoint, {calls} sampled): {rates}')
+            if 'animation_calls' in stats:
+                calls = stats['animation_calls']
+                rates = '  '.join(f'{phase}={stats[phase] / calls / 1e6:.3f}' if calls
+                                  else f'{phase}=n/a' for phase in ANIMATION_PHASES)
+                print(f'  {lane} animation phases (ms/checkpoint, {calls} sampled): {rates}')
         print('  inclusive: ' + '; '.join(f'{name}={counts[name]} calls, {times[name] / 1e6:.3f} ms'
                                            for name in ALLOC))
         for lane in ('forward', 'resim'):

@@ -27,21 +27,37 @@ use Part::*;
 pub(super) enum Component {
     Core,
     Ecl,
-    Animations,
     Other,
+    // Keep animation phases contiguous for the legacy aggregate.
+    AnimationSetup,
+    Query,
+    Blocks,
+    Walk,
+    Effects,
+    Background,
+    Meshes,
 }
+
+const COMPONENTS: usize = Component::Meshes as usize + 1;
 
 #[derive(Default)]
 struct CheckpointStats {
     calls: u32,
-    ns: [u64; 4],
+    ns: [u64; COMPONENTS],
 }
 
 impl CheckpointStats {
     fn event(&self) -> serde_json::Value {
+        use Component::*;
+        let animations: u64 = self.ns[AnimationSetup as usize..].iter().sum();
         json!({"calls":self.calls, "times_ns":{
-            "core":self.ns[Component::Core as usize], "ecl":self.ns[Component::Ecl as usize],
-            "animations":self.ns[Component::Animations as usize], "other":self.ns[Component::Other as usize]}})
+            "core":self.ns[Core as usize], "ecl":self.ns[Ecl as usize],
+            "animations":animations, "other":self.ns[Other as usize]},
+            "animation_ns":{
+                "setup":self.ns[AnimationSetup as usize], "query":self.ns[Query as usize],
+                "blocks":self.ns[Blocks as usize], "walk":self.ns[Walk as usize],
+                "effects":self.ns[Effects as usize], "background":self.ns[Background as usize],
+                "meshes":self.ns[Meshes as usize]}})
     }
 }
 
@@ -49,7 +65,7 @@ pub(super) struct Checkpoint {
     lane: usize,
     part: Component,
     start: Instant,
-    ns: [u64; 4],
+    ns: [u64; COMPONENTS],
 }
 
 pub(super) fn checkpoint() -> Option<Checkpoint> {
@@ -57,7 +73,7 @@ pub(super) fn checkpoint() -> Option<Checkpoint> {
         lane,
         part: Component::Core,
         start: Instant::now(),
-        ns: [0; 4],
+        ns: [0; COMPONENTS],
     })
 }
 
@@ -281,13 +297,21 @@ mod tests {
             let _outer = time(part);
             let mut sample = checkpoint().unwrap();
             sample.switch(Component::Ecl);
-            sample.switch(Component::Animations);
+            sample.switch(Component::AnimationSetup);
+            sample.switch(Component::Walk);
             sample.switch(Component::Other);
         }
         assert!(checkpoint().is_none());
         let event = WINDOW.with_borrow(|w| w.event(1));
         assert_eq!(event["checkpoint_components"]["capture"]["calls"], 1);
         assert_eq!(event["checkpoint_components"]["recapture"]["calls"], 2);
+        for lane in ["capture", "recapture"] {
+            let stats = &event["checkpoint_components"][lane];
+            let phases = stats["animation_ns"].as_object().unwrap();
+            assert_eq!(phases.len(), 7);
+            let total: u64 = phases.values().map(|n| n.as_u64().unwrap()).sum();
+            assert_eq!(stats["times_ns"]["animations"], total);
+        }
         finish();
         assert!(WINDOW.with_borrow(|w| w.event(1).get("checkpoint_components").is_none()));
     }

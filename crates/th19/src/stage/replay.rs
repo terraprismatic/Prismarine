@@ -638,12 +638,16 @@ fn read_stage(
         if t.priority == 14 {
             #[cfg(feature = "trial-replay")]
             if let Some(timer) = &mut checkpoint {
-                timer.switch(Component::Animations);
+                timer.switch(Component::AnimationSetup);
             }
             if word(memory, base + 0x1d19bc) != Some(t.owner as u32) {
                 return Err("unknown animation owner");
             }
-            animations::capture(&mut stage, prior, memory, t.owner, live, scratch)?;
+            animations::capture(
+                &mut stage, prior, memory, t.owner, live, scratch,
+                #[cfg(feature = "trial-replay")]
+                checkpoint.as_mut(),
+            )?;
             #[cfg(feature = "trial-replay")]
             if let Some(timer) = &mut checkpoint {
                 timer.switch(Component::Other);
@@ -699,7 +703,7 @@ fn read_stage(
     }
     #[cfg(feature = "trial-replay")]
     if let Some(timer) = &mut checkpoint {
-        timer.switch(Component::Animations);
+        timer.switch(Component::Background);
     }
     let scenery = tasks
         .iter()
@@ -721,7 +725,7 @@ fn read_stage(
         attacks::capture(&mut stage, prior, base, live)?;
         #[cfg(feature = "trial-replay")]
         if let Some(timer) = &mut checkpoint {
-            timer.switch(Component::Animations);
+            timer.switch(Component::Meshes);
         }
         animations::capture_meshes(&mut stage, prior, base, live, scratch)?;
         #[cfg(feature = "trial-replay")]

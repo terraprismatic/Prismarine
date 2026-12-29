@@ -27,6 +27,13 @@ def window(polls=10, forward=5, corrected=4, corrections=2, *, ms=10, tasks=()):
                             resim_queries=0, resim_cached=0), tasks=tasks)
 
 
+def checkpoint_sample(calls, ms, *, animation_ns=None):
+    sample = dict(calls=calls, times_ns=dict.fromkeys(profile['COMPONENTS'], ms * 1_000_000))
+    if animation_ns is not None:
+        sample['animation_ns'] = animation_ns
+    return sample
+
+
 class ProfileTrial(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -75,9 +82,6 @@ class ProfileTrial(unittest.TestCase):
         self.assertIn('resim=n/a  recapture=n/a', guest)
 
     def test_checkpoint_components_are_weighted_by_sampled_lane(self):
-        def sample(calls, ms):
-            return dict(calls=calls, times_ns=dict.fromkeys(profile['COMPONENTS'], ms * 1_000_000))
-
         def profiled(capture, recapture):
             return dict(window(2, 2, 1, 1),
                         checkpoint_components=dict(capture=capture, recapture=recapture))
@@ -85,8 +89,8 @@ class ProfileTrial(unittest.TestCase):
         common = ([dict(event='network_start', round=1)] + [dict(event='network_tick')] * 4
                   + [dict(event='network_corrected', applied=[[1, 2]])] * 2)
         end = [window(1, 0, 0, 0), dict(event='confirmed_knockout')]
-        self.paired(common + [profiled(sample(2, 6), sample(1, 4)),
-                              profiled(sample(2, 2), sample(1, 8))] + end,
+        self.paired(common + [profiled(checkpoint_sample(2, 6), checkpoint_sample(1, 4)),
+                              profiled(checkpoint_sample(2, 2), checkpoint_sample(1, 8))] + end,
                     common + [window(4, 4, 2, 2)] + end)
         output = StringIO()
         with redirect_stdout(output):
@@ -96,7 +100,67 @@ class ProfileTrial(unittest.TestCase):
                       'core=2.000  ecl=2.000  animations=2.000  other=2.000', host)
         self.assertIn('recapture components (ms/checkpoint, 2 sampled): '
                       'core=6.000  ecl=6.000  animations=6.000  other=6.000', host)
+        self.assertNotIn('animation phases', host)
         self.assertNotIn('components', guest)
+
+    def test_animation_phases_use_only_checkpoints_with_breakdowns(self):
+        def profiled(calls, capture, recapture, corrected=1):
+            return dict(window(calls, calls, corrected, corrected),
+                        checkpoint_components=dict(capture=capture, recapture=recapture))
+
+        phases = dict(query=1_000_000, blocks=2_000_000, walk=3_000_000,
+                      effects=4_000_000, background=5_000_000, meshes=6_000_000, setup=7_000_000)
+        start = [dict(event='network_start', round=1)]
+        ticks = [dict(event='network_tick')] * 6
+        corrections = [dict(event='network_corrected', applied=[[1, 2]])] * 3
+        end = [window(1, 0, 0, 0), dict(event='confirmed_knockout')]
+        self.paired(
+            start + ticks + corrections + [
+                profiled(1, checkpoint_sample(1, 28, animation_ns=phases), checkpoint_sample(1, 4)),
+                profiled(2, checkpoint_sample(2, 140, animation_ns={k: v * 5 for k, v in phases.items()}),
+                         checkpoint_sample(1, 28, animation_ns=phases)),
+                profiled(3, checkpoint_sample(3, 6), checkpoint_sample(1, 8)),
+            ] + end,
+            start + ticks[:1] + [profiled(1, checkpoint_sample(1, 1),
+                                          checkpoint_sample(0, 0, animation_ns=dict.fromkeys(phases, 0)),
+                                          corrected=0)] + end,
+        )
+        output = StringIO()
+        with redirect_stdout(output):
+            profile['report'](self.archive)
+        host, guest = output.getvalue().split('guest round 1:')
+        self.assertIn('capture components (ms/checkpoint, 6 sampled): '
+                      'core=29.000  ecl=29.000  animations=29.000  other=29.000', host)
+        self.assertIn('  capture animation phases (ms/checkpoint, 3 sampled): '
+                      'query=2.000  blocks=4.000  walk=6.000  effects=8.000  '
+                      'background=10.000  meshes=12.000  setup=14.000', host)
+        self.assertIn('  recapture animation phases (ms/checkpoint, 1 sampled): '
+                      'query=1.000  blocks=2.000  walk=3.000  effects=4.000  '
+                      'background=5.000  meshes=6.000  setup=7.000', host)
+        self.assertNotIn('  capture animation phases', guest)
+        self.assertIn('  recapture animation phases (ms/checkpoint, 0 sampled): '
+                      'query=n/a  blocks=n/a  walk=n/a  effects=n/a  background=n/a  meshes=n/a  setup=n/a', guest)
+
+    def test_invalid_animation_phases(self):
+        phases = dict(query=0, blocks=0, walk=0, effects=0, background=0, meshes=0, setup=0)
+        for breakdown, error in [
+            (None, 'must be an object with keys'),
+            (list(phases), 'must be an object with keys'),
+            ({k: v for k, v in phases.items() if k != 'query'}, 'must be an object with keys'),
+            (dict(phases, extra=0), 'must be an object with keys'),
+            (dict(phases, query=True), 'query: expected a nonnegative integer'),
+            (dict(phases, query=0.0), 'query: expected a nonnegative integer'),
+            (dict(phases, query=-1, blocks=1), 'query: expected a nonnegative integer'),
+            (dict(phases, query=1), 'must sum to times_ns.animations'),
+        ]:
+            with self.subTest(breakdown=breakdown):
+                row = window()
+                row['checkpoint_components'] = dict(
+                    capture=checkpoint_sample(1, 0),
+                    recapture=dict(checkpoint_sample(1, 0), animation_ns=breakdown),
+                )
+                with self.assertRaisesRegex(ValueError, r'recapture animation_ns.*' + error):
+                    profile['summarize']([row])
 
     def test_invalid_profiles(self):
         def complete(n):

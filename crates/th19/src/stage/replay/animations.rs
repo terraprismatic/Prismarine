@@ -78,8 +78,13 @@ pub(super) fn capture(
     manager: usize,
     live: &Allocations,
     buffer: &mut [u8],
+    #[cfg(feature = "trial-replay")] mut timer: Option<&mut profile::Checkpoint>,
 ) -> Result<()> {
     manager.checked_add(LEN).ok_or("animation base overflow")?;
+    #[cfg(feature = "trial-replay")]
+    if let Some(t) = timer.as_mut() {
+        t.switch(profile::Component::Query);
+    }
     let dirty = if let (Some(last), Some(pool)) = (prior, live.pools.get(&manager)) {
         let mut dirty = vec![false; LEN.div_ceil(PAGE)];
         for &i in pool.changes(last, stage)?.iter() {
@@ -89,6 +94,10 @@ pub(super) fn capture(
     } else {
         None
     };
+    #[cfg(feature = "trial-replay")]
+    if let Some(t) = timer.as_mut() {
+        t.switch(profile::Component::Blocks);
+    }
     let mut copy = |stage: &mut Stage, address, len, name| {
         let data = buffer.get_mut(..len).ok_or("short animation scratch")?;
         if name == "sprites"
@@ -174,7 +183,15 @@ pub(super) fn capture(
     } else {
         RESERVE
     };
+    #[cfg(feature = "trial-replay")]
+    if let Some(t) = timer.as_mut() {
+        t.switch(profile::Component::Walk);
+    }
     let sprites = walk_saved(stage, manager, reserve, ensure)?;
+    #[cfg(feature = "trial-replay")]
+    if let Some(t) = timer.as_mut() {
+        t.switch(profile::Component::Effects);
+    }
     effects(
         stage,
         prior,
@@ -990,7 +1007,11 @@ mod tests {
                 .unwrap();
         }
         let mut stage = Stage::empty(round);
-        capture(&mut stage, None, &memory, manager, &live, &mut scratch).unwrap();
+        capture(
+            &mut stage, None, &memory, manager, &live, &mut scratch,
+            #[cfg(feature = "trial-replay")]
+            None,
+        ).unwrap();
         assert_eq!(word(&stage, ptr.addr() + 0xf8), Some(19));
         assert_eq!(block_count(&stage), 3);
         validate(&memory, manager, &stage).unwrap();
@@ -1002,6 +1023,8 @@ mod tests {
             manager,
             &live,
             &mut scratch,
+            #[cfg(feature = "trial-replay")]
+            None,
         )
         .unwrap();
         assert!(stage.same_roots(&next));
@@ -1092,6 +1115,8 @@ mod tests {
             MANAGER,
             &live,
             &mut scratch,
+            #[cfg(feature = "trial-replay")]
+            None,
         )
         .unwrap();
         reserve_session(&mut first, &Fragmented(0), MANAGER, &mut scratch).unwrap();
@@ -1105,6 +1130,8 @@ mod tests {
             MANAGER,
             &live,
             &mut scratch,
+            #[cfg(feature = "trial-replay")]
+            None,
         )
         .unwrap();
         assert!(first.same_roots(&next));
@@ -1197,6 +1224,8 @@ mod tests {
                 mem.manager,
                 &Allocations::default(),
                 &mut scratch,
+                #[cfg(feature = "trial-replay")]
+                None,
             );
             assert_eq!(result.is_err(), corrupt);
         }
