@@ -111,10 +111,24 @@ split header. Do not treat a successful split as a successful verification.
 
 `returned_selection` reports the game's initial cursors, not the restored
 choices. Check subsequent `selection` events for the previous fighters and
-cards before the next confirmation. Player input cancels automatic movement
-for that seat. If a round stops with `unable to reserve animation groups`,
+cards before the next confirmation. Restore steps are generated on both
+seats after the menu input queue drains each pair, so they use the cursor
+that will actually receive the step. Player input cancels movement for that
+seat. Session playback checks both unconfirmed picks at tick 120, before
+scripted navigation can mask a restoration failure. If a round stops with `unable to reserve animation groups`,
 look for `animation_reservation_failure` and distinguish `group_budget` from
-`group_unreadable` before changing memory limits.
+`group_unreadable` before changing memory limits. Successful opening captures
+log `animation_reservation.saved_groups`. The 96-group checkpoint ceiling is
+separate from the 80-group active scan limit.
+
+In `08400fd4-arena` session `155eac2013d2c5f2`, replay the split fixtures
+`06d91479b66a00d8`, `5c62660c7cff9ba9`, `a724cbb22412e3d2` in order. The
+third recording ends before R2 input. Local probe `55dcd338f54be624` used
+the logged R2 seed and one synthetic neutral pair to satisfy tape validation.
+Both seats exhausted the old 80-group limit at frame 90 (group index 161).
+Probe `e488d99be4a01e03` reserved 83 groups and reached `network_start`
+on both seats. Only the opening checkpoint is evidence for that round;
+no R2 gameplay was recorded. Both rematches restored picks at ticks 76 and 97.
 
 At `rematch_ready`, compare `enemy_ids` between peers and track `discarded`,
 `discarded_bytes` and `retained_enemies` **per seat** over time. Rejected

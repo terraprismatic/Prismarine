@@ -8,7 +8,10 @@ const POOL: usize = 0x754;
 const FREE: usize = 0x64c076c;
 const COUNT: usize = 65536;
 const BLOCK: usize = 256;
-const MAX_BLOCKS: usize = 80;
+const MAX_ACTIVE_BLOCKS: usize = 80;
+// A fragmented free list crossed 80 saved groups on the Enoko/Hisami
+// rematch. Allow extra checkpoint groups without expanding active scans.
+const MAX_BLOCKS: usize = 96;
 // Leave room for prediction to consume free slots while retaining the
 // full 128-node validation horizon at the end of the branch.
 const VALIDATE_FREE: usize = 128;
@@ -253,7 +256,7 @@ fn walk<M: GameMemory>(
         let mut node = word(memory, manager + list).ok_or("missing animation list")? as usize;
         let free = list == FREE + 4;
         let link = if free { 0x634 } else { 0x50c };
-        let mut remaining = if free { reserve } else { BLOCK * MAX_BLOCKS };
+        let mut remaining = if free { reserve } else { BLOCK * MAX_ACTIVE_BLOCKS };
         while node != 0 && remaining > 0 {
             let index = index_of(manager, node, link)?;
             mark(&mut seen, index)?;
@@ -393,7 +396,7 @@ pub(super) fn rotations(
             if !covered_groups[index / BLOCK] {
                 covered(checkpoint, block_address(manager, index))?;
                 groups += 1;
-                if groups > MAX_BLOCKS {
+                if groups > MAX_ACTIVE_BLOCKS {
                     return Err("animation read budget exceeded");
                 }
                 covered_groups[index / BLOCK] = true;
@@ -1023,11 +1026,11 @@ mod tests {
         }
     }
     #[test]
-    fn session_survives_respawn_beyond_the_old_24_spare_groups() {
-        // Model the free list moving beyond the old session reserve.
-        struct Contiguous(usize);
+    fn fragmented_session_survives_respawn_beyond_eighty_saved_groups() {
+        // One free slot in each of 16 scattered groups before a dense tail.
+        struct Fragmented(usize);
         const MANAGER: usize = 0x10000;
-        impl GameMemory for Contiguous {
+        impl GameMemory for Fragmented {
             fn read(&self, address: usize, data: &mut [u8]) -> bool {
                 data.fill(0);
                 let mut put = |at: usize, value: usize| {
@@ -1040,7 +1043,8 @@ mod tests {
                     for i in 0..BLOCK {
                         let offset = i * STRIDE;
                         put(offset + 0x634, address + offset);
-                        put(offset + 0x638, address + offset + STRIDE + 0x634);
+                        let step = if address < pool + 16 * BLOCK * STRIDE { BLOCK } else { 1 };
+                        put(offset + 0x638, address + offset + step * STRIDE + 0x634);
                     }
                 }
                 true
@@ -1058,19 +1062,20 @@ mod tests {
         capture(
             &mut first,
             None,
-            &Contiguous(0),
+            &Fragmented(0),
             MANAGER,
             &live,
             &mut scratch,
         )
         .unwrap();
-        reserve_session(&mut first, &Contiguous(0), MANAGER, &mut scratch).unwrap();
+        reserve_session(&mut first, &Fragmented(0), MANAGER, &mut scratch).unwrap();
+        assert_eq!(block_count(&first), 81);
         let mut next = Stage::empty(round);
         next.update += 1;
         capture(
             &mut next,
             Some(&first),
-            &Contiguous(32 * BLOCK),
+            &Fragmented(48 * BLOCK),
             MANAGER,
             &live,
             &mut scratch,

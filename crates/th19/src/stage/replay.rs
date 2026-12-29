@@ -786,6 +786,8 @@ impl Run {
                     self.tasks[0].owner,
                     &mut self.history.scratch,
                 )?;
+                report(json!({"event":"animation_reservation","frame":round.frame,
+                    "saved_groups":animations::block_count(&stage)}));
             }
             if rebase_pools(&stage, &live, self.tasks[0].owner, 1)? != 4 {
                 return Err("expected four dedicated projectile pools");
