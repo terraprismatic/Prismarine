@@ -23,6 +23,66 @@ pub(crate) enum Part {
 }
 use Part::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum Component {
+    Core,
+    Ecl,
+    Animations,
+    Other,
+}
+
+#[derive(Default)]
+struct CheckpointStats {
+    calls: u32,
+    ns: [u64; 4],
+}
+
+impl CheckpointStats {
+    fn event(&self) -> serde_json::Value {
+        json!({"calls":self.calls, "times_ns":{
+            "core":self.ns[Component::Core as usize], "ecl":self.ns[Component::Ecl as usize],
+            "animations":self.ns[Component::Animations as usize], "other":self.ns[Component::Other as usize]}})
+    }
+}
+
+pub(super) struct Checkpoint {
+    lane: usize,
+    part: Component,
+    start: Instant,
+    ns: [u64; 4],
+}
+
+pub(super) fn checkpoint() -> Option<Checkpoint> {
+    CHECKPOINT_LANE.get().map(|lane| Checkpoint {
+        lane,
+        part: Component::Core,
+        start: Instant::now(),
+        ns: [0; 4],
+    })
+}
+
+impl Checkpoint {
+    pub(super) fn switch(&mut self, part: Component) {
+        let now = Instant::now();
+        self.ns[self.part as usize] += (now - self.start).as_nanos() as u64;
+        self.part = part;
+        self.start = now;
+    }
+}
+
+impl Drop for Checkpoint {
+    fn drop(&mut self) {
+        self.switch(self.part);
+        WINDOW.with_borrow_mut(|w| {
+            let stats = &mut w.checkpoints[self.lane];
+            stats.calls += 1;
+            for (total, ns) in stats.ns.iter_mut().zip(self.ns) {
+                *total += ns;
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Stat {
     calls: u32,
@@ -59,6 +119,7 @@ struct Window {
     verify: Stat,
     recapture: Stat,
     tasks: Vec<Stat>,
+    checkpoints: [CheckpointStats; 2],
 }
 
 impl Window {
@@ -73,7 +134,7 @@ impl Window {
             })
             .collect();
         let (f, r) = (&self.forward, &self.resim);
-        json!({"event":"replay_profile", "round":round, "polls":self.capture.calls,
+        let mut event = json!({"event":"replay_profile", "round":round, "polls":self.capture.calls,
             "forward_ticks":f.ticks.calls, "corrected_ticks":r.ticks.calls,
             "corrections":self.correction.calls, "tasks":tasks,
             "times_ns":{"forward":f.ticks.ns, "resim":r.ticks.ns,
@@ -85,7 +146,12 @@ impl Window {
             "counts":{"forward_alloc":f.alloc.calls, "forward_free":f.free.calls,
                 "resim_alloc":r.alloc.calls, "resim_free":r.free.calls,
                 "forward_queries":f.queries, "forward_cached":f.cached,
-                "resim_queries":r.queries, "resim_cached":r.cached}})
+                "resim_queries":r.queries, "resim_cached":r.cached}});
+        if self.checkpoints.iter().any(|s| s.calls != 0) {
+            event["checkpoint_components"] = json!({"capture":self.checkpoints[0].event(),
+                "recapture":self.checkpoints[1].event()});
+        }
+        event
     }
 }
 
@@ -93,10 +159,14 @@ thread_local! {
     static ROUND: Cell<u8> = const { Cell::new(0) };
     static DISPATCH: Cell<Option<Part>> = const { Cell::new(None) };
     static WINDOW: RefCell<Window> = RefCell::default();
+    static CHECKPOINT_ENABLED: Cell<bool> = const { Cell::new(false) };
+    static CHECKPOINT_LANE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 pub(super) fn begin(round: u8) {
     WINDOW.with_borrow_mut(|w| w.tasks.resize(ORDER.len(), Stat::default()));
+    CHECKPOINT_ENABLED
+        .set(std::env::var("PRISMARINE_REPLAY_PROFILE_CHECKPOINTS").as_deref() == Ok("1"));
     ROUND.set(round);
 }
 
@@ -134,6 +204,9 @@ pub(crate) fn time(part: Part) -> Option<Timer> {
     match part {
         Forward | Resim => DISPATCH.set(Some(part)),
         Alloc | Free if DISPATCH.get().is_none() => return None,
+        Capture | Recapture if CHECKPOINT_ENABLED.get() => {
+            CHECKPOINT_LANE.set(Some(usize::from(matches!(part, Recapture))));
+        }
         _ => {}
     }
     Some(Timer(part, Instant::now()))
@@ -178,6 +251,9 @@ impl Drop for Timer {
             };
             stat.add(ns);
         });
+        if matches!(self.0, Capture | Recapture) && CHECKPOINT_ENABLED.get() {
+            CHECKPOINT_LANE.set(None);
+        }
         if matches!(self.0, Forward | Resim) {
             DISPATCH.set(None);
         }
@@ -190,6 +266,31 @@ impl Drop for Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_samples_follow_the_outer_timer_lane() {
+        begin(1);
+        CHECKPOINT_ENABLED.set(false);
+        {
+            let _capture = time(Capture);
+            assert!(checkpoint().is_none());
+        }
+        assert!(WINDOW.with_borrow(|w| w.event(1).get("checkpoint_components").is_none()));
+        CHECKPOINT_ENABLED.set(true);
+        for part in [Capture, Recapture, Recapture] {
+            let _outer = time(part);
+            let mut sample = checkpoint().unwrap();
+            sample.switch(Component::Ecl);
+            sample.switch(Component::Animations);
+            sample.switch(Component::Other);
+        }
+        assert!(checkpoint().is_none());
+        let event = WINDOW.with_borrow(|w| w.event(1));
+        assert_eq!(event["checkpoint_components"]["capture"]["calls"], 1);
+        assert_eq!(event["checkpoint_components"]["recapture"]["calls"], 2);
+        finish();
+        assert!(WINDOW.with_borrow(|w| w.event(1).get("checkpoint_components").is_none()));
+    }
 
     #[test]
     fn nested_hooks_stay_with_their_dispatch_and_windows_reset() {

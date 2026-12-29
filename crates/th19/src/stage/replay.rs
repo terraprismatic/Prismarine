@@ -544,6 +544,10 @@ fn read_stage(
     live: &Allocations,
     scratch: &mut Vec<u8>,
 ) -> Result<Stage> {
+    #[cfg(feature = "trial-replay")]
+    use profile::Component;
+    #[cfg(feature = "trial-replay")]
+    let mut checkpoint = profile::checkpoint();
     let memory = &CaptureReader { memory, live };
     let mut stage = capture_stage(
         memory,
@@ -595,6 +599,10 @@ fn read_stage(
             Ok(true)
         },
     )?;
+    #[cfg(feature = "trial-replay")]
+    if let Some(timer) = &mut checkpoint {
+        timer.switch(Component::Other);
+    }
     if crate::native::network_lab()
         && let Some(last) = prior
     {
@@ -602,7 +610,15 @@ fn read_stage(
     }
     let recording = crate::native::duel_recording();
     if !recording {
+        #[cfg(feature = "trial-replay")]
+        if let Some(timer) = &mut checkpoint {
+            timer.switch(Component::Ecl);
+        }
         ecl::capture(&mut stage, prior, memory, live)?;
+        #[cfg(feature = "trial-replay")]
+        if let Some(timer) = &mut checkpoint {
+            timer.switch(Component::Other);
+        }
     }
     // The stage script stores a 41-entry wave table at 0x104c30.
     // 0x104921 loads from it into the first shared variable. ECL
@@ -620,10 +636,18 @@ fn read_stage(
             continue;
         }
         if t.priority == 14 {
+            #[cfg(feature = "trial-replay")]
+            if let Some(timer) = &mut checkpoint {
+                timer.switch(Component::Animations);
+            }
             if word(memory, base + 0x1d19bc) != Some(t.owner as u32) {
                 return Err("unknown animation owner");
             }
             animations::capture(&mut stage, prior, memory, t.owner, live, scratch)?;
+            #[cfg(feature = "trial-replay")]
+            if let Some(timer) = &mut checkpoint {
+                timer.switch(Component::Other);
+            }
             continue;
         }
         if t.priority == 42 {
@@ -673,12 +697,20 @@ fn read_stage(
         let field = word(&stage, task.owner + 0x8c).ok_or("missing field link")? as usize;
         attacks::capture_field(&mut stage, prior, base, live, field)?;
     }
+    #[cfg(feature = "trial-replay")]
+    if let Some(timer) = &mut checkpoint {
+        timer.switch(Component::Animations);
+    }
     let scenery = tasks
         .iter()
         .find(|t| t.priority == 22)
         .ok_or("no background task")?
         .owner;
     animations::background(&mut stage, prior, memory, scenery, live, scratch)?;
+    #[cfg(feature = "trial-replay")]
+    if let Some(timer) = &mut checkpoint {
+        timer.switch(Component::Other);
+    }
     let root = tasks
         .iter()
         .find(|t| t.priority == 34)
@@ -687,7 +719,15 @@ fn read_stage(
     capture_world(&mut stage, prior, memory, live, root, scratch)?;
     if crate::native::network_lab() {
         attacks::capture(&mut stage, prior, base, live)?;
+        #[cfg(feature = "trial-replay")]
+        if let Some(timer) = &mut checkpoint {
+            timer.switch(Component::Animations);
+        }
         animations::capture_meshes(&mut stage, prior, base, live, scratch)?;
+        #[cfg(feature = "trial-replay")]
+        if let Some(timer) = &mut checkpoint {
+            timer.switch(Component::Other);
+        }
         shake::capture(&mut stage, prior, memory)?;
     }
     for (&address, r) in &stage.regions {

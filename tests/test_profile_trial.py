@@ -74,6 +74,30 @@ class ProfileTrial(unittest.TestCase):
         self.assertIn('restore=n/a  verify=n/a', guest)
         self.assertIn('resim=n/a  recapture=n/a', guest)
 
+    def test_checkpoint_components_are_weighted_by_sampled_lane(self):
+        def sample(calls, ms):
+            return dict(calls=calls, times_ns=dict.fromkeys(profile['COMPONENTS'], ms * 1_000_000))
+
+        def profiled(capture, recapture):
+            return dict(window(2, 2, 1, 1),
+                        checkpoint_components=dict(capture=capture, recapture=recapture))
+
+        common = ([dict(event='network_start', round=1)] + [dict(event='network_tick')] * 4
+                  + [dict(event='network_corrected', applied=[[1, 2]])] * 2)
+        end = [window(1, 0, 0, 0), dict(event='confirmed_knockout')]
+        self.paired(common + [profiled(sample(2, 6), sample(1, 4)),
+                              profiled(sample(2, 2), sample(1, 8))] + end,
+                    common + [window(4, 4, 2, 2)] + end)
+        output = StringIO()
+        with redirect_stdout(output):
+            profile['report'](self.archive)
+        host, guest = output.getvalue().split('guest round 1:')
+        self.assertIn('capture components (ms/checkpoint, 4 sampled): '
+                      'core=2.000  ecl=2.000  animations=2.000  other=2.000', host)
+        self.assertIn('recapture components (ms/checkpoint, 2 sampled): '
+                      'core=6.000  ecl=6.000  animations=6.000  other=6.000', host)
+        self.assertNotIn('components', guest)
+
     def test_invalid_profiles(self):
         def complete(n):
             return [dict(event='network_start', round=n), dict(event='network_tick'),

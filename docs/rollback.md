@@ -244,6 +244,19 @@ are unsupported: require `replay_uncapped` on both seats in recorded rounds.
 The 75 ms simulated packet delay and prediction limits remain active. Faster
 polls can change correction depth. Use paced runs for performance comparisons.
 
+## Vary starting cards on recorded controls
+
+`python -B scripts/replay-cards.py HOST.zip GUEST.zip --cards 13 17 --cards 18 23`
+prepares a dry run. Use one split match, host first. Each pair uses zero-based
+P1 and P2 card IDs (0–38). Add `--run --game target/phase1-clean-13922` to run
+sequential uncapped arena trials on a clean standalone copy. Each case writes
+`target/replay-cards-*/case-*/report.json` and keeps the local archive.
+
+Only the shared finalized first-round inputs and seed are reused. Compare
+peers **within** a case, not to other card pairs. An early agreed knockout is
+valid. Count `finalized_recorded_prefix` rather than the neutral tail or bot
+rounds. Equipped classes show a card loaded, not that its ability activated.
+
 ## Profile a paced recording
 
 Use the same two original ZIPs, same standalone installation, same arena setting
@@ -263,6 +276,12 @@ Check the actual correction counts, not just the requested latency. Compare
 only verified runs with matching finalized worlds and outcomes. Run
 `python -B scripts/profile-trial.py COMBINED.zip` to reread a profile. The
 session log records the artificial latency. Do not use `--uncapped`.
+
+Set `PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1` with `--profile` to split
+`read_stage` time by core snapshot, ECL, animations (including background and
+meshes), and other work. Labels distinguish ordinary capture from corrected
+recapture. Each average uses its own number of sampled checkpoints. Components
+are nested in the corresponding timer, not additional costs.
 
 Only `trial-replay` records `replay_profile` windows (120 polls plus a final
 partial window per recorded round). The final result poll has a checkpoint

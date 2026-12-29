@@ -1,4 +1,8 @@
-"""Report capped replay profiling windows from a combined host/guest ZIP."""
+"""Report capped replay profiling windows from a combined host/guest ZIP.
+
+Set PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 when running replay-trial.py
+with --profile to collect the optional capture and recapture breakdowns.
+"""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -14,6 +18,8 @@ RATES = {
     'corrections': ('restore', 'verify'),
     'corrected_ticks': ('resim', 'recapture'),
 }
+CHECKPOINT_LANES = ('capture', 'recapture')
+COMPONENTS = ('core', 'ecl', 'animations', 'other')
 ALLOC = ('forward_alloc', 'forward_free', 'resim_alloc', 'resim_free')
 
 
@@ -64,6 +70,7 @@ def read_seat(archive, seat):
 def summarize(windows):
     work, times, counts = Counter(), Counter(), Counter()
     tasks = defaultdict(lambda: [0, 0, 0])
+    checkpoints = defaultdict(Counter)
     for row in windows:
         for denominator, names in RATES.items():
             work[denominator] += nonnegative(row[denominator])
@@ -76,6 +83,13 @@ def summarize(windows):
             for field in ('queries', 'cached'):
                 name = f'{lane}_{field}'
                 counts[name] += nonnegative(row['counts'][name])
+        if 'checkpoint_components' in row:
+            for lane in CHECKPOINT_LANES:
+                sample = row['checkpoint_components'][lane]
+                stats = checkpoints[lane]
+                stats['calls'] += nonnegative(sample['calls'])
+                for component in COMPONENTS:
+                    stats[component] += nonnegative(sample['times_ns'][component])
         for task in row['tasks']:
             priority, occurrence, calls, total, maximum = task
             if type(priority) is not int:
@@ -84,7 +98,7 @@ def summarize(windows):
             stats[0] += nonnegative(calls)
             stats[1] += nonnegative(total)
             stats[2] = max(stats[2], nonnegative(maximum))
-    return work, times, counts, tasks
+    return work, times, counts, tasks, checkpoints
 
 
 def report(archive, expected_rounds=None):
@@ -105,7 +119,7 @@ def report(archive, expected_rounds=None):
             if not rounds.get(number):
                 raise ValueError(f'{label}: missing replay profile data')
             try:
-                work, times, counts, tasks = summarize(rounds[number])
+                work, times, counts, tasks, checkpoints = summarize(rounds[number])
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f'{label}: invalid replay profile window: {error}') from error
             if not work['polls']:
@@ -113,16 +127,21 @@ def report(archive, expected_rounds=None):
             if work != expected.get(number):
                 raise ValueError(f'{label}: profile totals differ from gameplay events: '
                                  f'{dict(work)} vs {dict(expected.get(number, {}))}')
-            summaries.append((label, work, times, counts, tasks))
+            summaries.append((label, work, times, counts, tasks, checkpoints))
 
     units = dict(polls='poll', forward_ticks='forward tick', corrections='correction',
                  corrected_ticks='corrected tick')
-    for label, work, times, counts, tasks in summaries:
+    for label, work, times, counts, tasks, checkpoints in summaries:
         print(f'{label}: ' + ', '.join(f'{work[key]} {key}' for key in RATES))
         for key, names in RATES.items():
             rates = '  '.join(f'{name}={times[name] / work[key] / 1e6:.3f}' if work[key]
                               else f'{name}=n/a' for name in names)
             print(f'  ms/{units[key]}: {rates}')
+        for lane, stats in checkpoints.items():
+            calls = stats['calls']
+            rates = '  '.join(f'{name}={stats[name] / calls / 1e6:.3f}' if calls
+                              else f'{name}=n/a' for name in COMPONENTS)
+            print(f'  {lane} components (ms/checkpoint, {calls} sampled): {rates}')
         print('  inclusive: ' + '; '.join(f'{name}={counts[name]} calls, {times[name] / 1e6:.3f} ms'
                                            for name in ALLOC))
         for lane in ('forward', 'resim'):
