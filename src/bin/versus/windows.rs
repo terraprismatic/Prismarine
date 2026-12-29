@@ -20,6 +20,7 @@ use tokio::{sync::oneshot, time::sleep};
 mod display;
 mod lobby;
 mod memory;
+mod recovery;
 mod ui;
 
 const LOADER: &str = "d374d4b9fee99052d74b2f1899bb9dff540e891f205b9434dbb4a04320a39a3c";
@@ -67,18 +68,16 @@ struct Setup {
     display: display::Display,
 }
 impl Setup {
-    fn read(path: &Path, local: bool) -> Result<Self> {
+    fn read(path: &Path, local: bool, menu: Option<&Session>) -> Result<Self> {
         let dir = directory()?;
         let steam = steam_folder();
         if !path.join(GAME).is_file() {
             return Err("Choose the folder containing th19.exe.".into());
         }
         let game = path.canonicalize()?;
-        if !running_games()?.is_empty() {
-            return Err("Close TH19 first".into());
-        }
-        if game.join(PROXY).try_exists()? || game.join("modules").try_exists()? {
-            return Err("Existing d3d9.dll or modules folder found. Use a clean install. See the trial guide for recovery.".into());
+        let pids = running_games()?;
+        if !pids.is_empty() {
+            return Err(format!("Close TH19 first. Still running: th19.exe {pids:?}. Check Task Manager if the window is gone.").into());
         }
         let loader = fs::read(dir.join("th19loader.dll"))
             .map_err(|_| "Extract the complete trial zip including th19loader.dll")?;
@@ -87,6 +86,14 @@ impl Setup {
         }
         let adapter = fs::read(dir.join("th19_prismarine.dll"))
             .map_err(|_| "Missing th19_prismarine.dll in the trial directory")?;
+        if let Some(session) = menu
+            && let Some(backup) = recovery::retry(&game, &session.folder, &loader, &adapter)?
+        {
+            session.status(format!("Recovered interrupted TH19 menu. Backup: {}", backup.display()));
+        }
+        if game.join(PROXY).try_exists()? || game.join("modules").try_exists()? {
+            return Err("Existing d3d9.dll or modules folder found. Use a clean install. See the trial guide for recovery.".into());
+        }
         println!("Checking TH19 v1.10c and game data...");
         let manifest = Installation::scan(&game, Profile::Stock)?.manifest;
         let steam = match identify(manifest.executable)
@@ -192,13 +199,23 @@ impl Setup {
     }
 
     async fn archive(&self, logs: &Path, setup: &LogSetup, failure: Option<&str>) -> Result<()> {
-        self.collect(logs, Some(setup), failure, "host").await
+        self.collect(logs, Some(setup), failure, "host", None).await
     }
 
-    async fn collect(&self, logs: &Path, setup: Option<&LogSetup>, failure: Option<&str>, first_role: &str) -> Result<()> {
+    async fn collect(&self, logs: &Path, setup: Option<&LogSetup>, failure: Option<&str>, first_role: &str, menu_marker: Option<&str>) -> Result<()> {
         let start = Instant::now();
-        while !running_games()?.is_empty() {
+        loop {
+            let pids = running_games()?;
+            if pids.is_empty() {
+                break;
+            }
             if start.elapsed() > Duration::from_secs(30) {
+                if setup.is_none()
+                    && let Some(marker) = menu_marker
+                    && recovery::remember(&self.game, logs, &self.loader, &self.adapter, marker)
+                {
+                    return Err(format!("TH19 is still running (PID {pids:?}). Close it, then retry Play in TH19 from this launcher to back up the menu files.").into());
+                }
                 return Err(
                     "TH19 is still running. Close it and follow the cleanup steps in the guide."
                         .into(),
@@ -622,8 +639,10 @@ impl Session {
         let marker = lobby_marker(port, token);
         let mut started = false;
         let mut details = None;
+        let mut loaded = false;
         let result: Result<Outcome> = async {
             setup.launch(&marker, None, false, &mut started).await?;
+            loaded = true;
             self.status(if url.is_some() {
                 "Choose Prismarine on the TH19 title screen"
             } else {
@@ -645,7 +664,11 @@ impl Session {
         }.await;
         if started {
             let error = result.as_ref().err().map(ToString::to_string);
-            setup.collect(&self.folder, details.as_ref(), error.as_deref(), log_role).await?;
+            if let Some(reason) = &error {
+                self.status(format!("Menu session ended: {reason}"));
+            }
+            self.status("Waiting for TH19 to close before collecting logs");
+            setup.collect(&self.folder, details.as_ref(), error.as_deref(), log_role, loaded.then_some(marker.as_str())).await?;
         }
         result
     }
@@ -666,7 +689,8 @@ impl Session {
             TEST_TICKS
         };
         let controls = matches!(mode, Mode::RoomTest { controls: true, .. });
-        let setup = Setup::read(&game, test)?;
+        let menu = matches!(mode, Mode::Menu(_)).then_some(&*self);
+        let setup = Setup::read(&game, test, menu)?;
         self.status(format!(
             "{}   {}",
             setup.manifest.build_label(),
@@ -705,7 +729,7 @@ impl Session {
             Mode::RoomTest { path, .. } => {
                 // Exercise the actual internet service and independent installs.
                 // Only pass the code across. The rest goes over the real link.
-                let guest = Setup::read(&path, true)?;
+                let guest = Setup::read(&path, true, None)?;
                 if guest.game == setup.game {
                     return Err("Choose two different installations".into());
                 }
@@ -866,7 +890,7 @@ fn lobby_marker(port: u16, token: u128) -> String {
 async fn menu_test() -> Result<()> {
     use prismarine_netplay::trial::{read, send};
     use prismarine_th19::bridge::{LOBBY_VERSION, LobbyAction, LobbyReply};
-    let setup = Setup::read(&game_folder(), true)?;
+    let setup = Setup::read(&game_folder(), true, None)?;
     if setup.steam.is_some() {
         return Err("Use a standalone installation for --menu-test".into());
     }
@@ -906,7 +930,7 @@ async fn menu_test() -> Result<()> {
         Err("Title navigation test did not complete".into())
     }.await;
     if started {
-        setup.collect(&logs, None, None, "host").await?;
+        setup.collect(&logs, None, None, "host", None).await?;
     }
     result
 }

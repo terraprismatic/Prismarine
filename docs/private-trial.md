@@ -163,7 +163,13 @@ Keep Junowen and other modules out of the selected folder.
 - For a detailed repeat, set PRISMARINE_FULL_LOG=1 on both PCs before launch.
   Either player can set PRISMARINE_STRICT=1 to stop on the first mismatch.
   Remove the variables to return to the defaults.
-- If Prismarine was interrupted, close TH19 before restarting. Check for
+- If the TH19 window disappears, leave Prismarine open while it collects
+  logs. Check Task Manager for `th19.exe` if the launcher reports a PID.
+  If **Play in TH19** timed out before finding an opponent and the launcher
+  offers a retry, wait until TH19 has exited, then choose **Play in TH19**
+  again from the same extracted trial. It moves the verified menu files to
+  `logs/menu-*.backup` before relaunching. It never ends a game process.
+- For other interruptions, close TH19 before restarting. Check for
   leftover d3d9.dll and modules in the game folder. Back up any JSONL
   logs. Only move files you verified belong to the trial by comparing
   them with th19loader.dll and th19_prismarine.dll. Keep unrelated files intact.
