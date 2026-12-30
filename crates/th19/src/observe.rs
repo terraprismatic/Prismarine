@@ -103,10 +103,37 @@ pub(crate) fn capture(
     round: Round,
     task: usize,
 ) -> Option<Checkpoint> {
-    let p1 = word(memory, base + layout::P1_ROOT)? as usize;
-    let p2 = word(memory, base + layout::P2_ROOT)? as usize;
+    let players = [
+        word(memory, base + layout::P1_ROOT)? as usize,
+        word(memory, base + layout::P2_ROOT)? as usize,
+    ];
+    capture_regions(memory, base, round, task, Some(players))
+}
+
+pub(crate) fn capture_core(
+    memory: &impl GameMemory,
+    base: usize,
+    round: Round,
+    task: usize,
+) -> Option<Checkpoint> {
+    capture_regions(memory, base, round, task, None)
+}
+
+fn capture_regions(
+    memory: &impl GameMemory,
+    base: usize,
+    round: Round,
+    task: usize,
+    players: Option<[usize; 2]>,
+) -> Option<Checkpoint> {
     let [seed1, seed2, seed3, seed4] = layout::RNG_WORDS.map(|rva| base + rva);
-    let mut regions = Vec::with_capacity(14);
+    let mut regions = Vec::with_capacity(if players.is_some() { 14 } else { 12 });
+    let player_prefixes = players.into_iter().flat_map(|[p1, p2]| {
+        [
+            ("p1_player_prefix", p1, layout::PLAYER_PREFIX_LEN),
+            ("p2_player_prefix", p2, layout::PLAYER_PREFIX_LEN),
+        ]
+    });
     for (name, address, length) in [
         (
             "match_globals",
@@ -127,14 +154,16 @@ pub(crate) fn capture(
             base + layout::P2_PREVIOUS,
             layout::INPUT_BLOCK_LEN,
         ),
-        ("p1_player_prefix", p1, layout::PLAYER_PREFIX_LEN),
-        ("p2_player_prefix", p2, layout::PLAYER_PREFIX_LEN),
+    ]
+    .into_iter()
+    .chain(player_prefixes)
+    .chain([
         ("rng_1", seed1, 4),
         ("rng_2", seed2, 4),
         ("rng_3", seed3, 4),
         ("rng_4", seed4, 4),
         ("game_speed", base + layout::GAME_SPEED, 4),
-    ] {
+    ]) {
         let mut bytes = vec![0; length];
         if address == 0 || !memory.read(address, &mut bytes) {
             return None;
@@ -254,6 +283,49 @@ mod tests {
             output.copy_from_slice(&value.to_le_bytes());
             true
         }
+    }
+
+    #[test]
+    fn core_capture_omits_only_player_prefixes() {
+        const P1: u32 = 0x20000;
+        const P2: u32 = 0x30000;
+
+        struct Memory(bool);
+
+        impl GameMemory for Memory {
+            fn read(&self, address: usize, output: &mut [u8]) -> bool {
+                match address {
+                    layout::P1_ROOT => output.copy_from_slice(&P1.to_le_bytes()),
+                    layout::P2_ROOT => output.copy_from_slice(&P2.to_le_bytes()),
+                    addr if addr == P1 as usize || addr == P2 as usize => {
+                        if !self.0 || output.len() != layout::PLAYER_PREFIX_LEN {
+                            return false;
+                        }
+                        output.fill(if addr == P1 as usize { 1 } else { 2 });
+                    }
+                    _ => output.fill(0),
+                }
+                true
+            }
+        }
+
+        let round = Round {
+            frame: 48,
+            flags: layout::ROUND_ACTIVE,
+            inputs: [0, 0],
+            address: 0x10000,
+        };
+        let task = 0x40000;
+        let mut full = capture(&Memory(true), 0, round, task).unwrap();
+        for (name, address, byte) in [("p1_player_prefix", P1, 1), ("p2_player_prefix", P2, 2)] {
+            let region = full.0.iter().find(|region| region.name == name).unwrap();
+            assert_eq!(region.address, address as usize);
+            assert_eq!(region.bytes, vec![byte; layout::PLAYER_PREFIX_LEN]);
+        }
+        assert!(capture(&Memory(false), 0, round, task).is_none());
+        full.0
+            .retain(|region| !matches!(region.name, "p1_player_prefix" | "p2_player_prefix"));
+        assert_eq!(capture_core(&Memory(false), 0, round, task), Some(full));
     }
 
     #[test]

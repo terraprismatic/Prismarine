@@ -25,7 +25,9 @@ pub(crate) mod watch;
 pub use restore::{Audit, Changes, StageImage};
 
 use crate::layout;
-use crate::observe::{GameMemory, Round, capture, match_task, update_tasks, word};
+#[cfg(all(feature = "offline-lab", windows, target_arch = "x86"))]
+use crate::observe::capture;
+use crate::observe::{GameMemory, Round, capture_core, match_task, update_tasks, word};
 
 const PAGE: usize = 4096;
 const ROOT: usize = 0x1d1a60;
@@ -426,7 +428,8 @@ fn capture_stage(
     let app = word(memory, base + layout::APP_ROOT).ok_or("no application")? as usize;
     let tasks = update_tasks(memory, app).ok_or("no task list")?;
     let task = match_task(&tasks, base).ok_or("no Versus task")?;
-    let core = capture(memory, base, round, task).ok_or("unreadable core state")?;
+    // The manager pass below validates and captures both full player objects.
+    let core = capture_core(memory, base, round, task).ok_or("unreadable core state")?;
     let mut stage = Stage::empty(round);
     stage.insert(
         prior,
@@ -441,14 +444,12 @@ fn capture_stage(
         &(round.address as u32).to_le_bytes(),
     )?;
     for region in core.0 {
-        if !matches!(region.name, "p1_player_prefix" | "p2_player_prefix") {
-            stage.insert(
-                prior,
-                region.address,
-                Kind::Core(region.name),
-                &region.bytes,
-            )?;
-        }
+        stage.insert(
+            prior,
+            region.address,
+            Kind::Core(region.name),
+            &region.bytes,
+        )?;
     }
     let mut ids = [0; 8];
     if !memory.read(base + ENEMY_IDS, &mut ids) {
