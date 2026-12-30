@@ -91,6 +91,10 @@ struct Request {
     policies: Vec<Policy>,
     #[serde(default)]
     correction_cost: CorrectionCost,
+    #[serde(default)]
+    input_queue: usize,
+    #[serde(default)]
+    confirmed_saving_us: u64,
     realtime: bool,
 }
 
@@ -132,6 +136,12 @@ struct Metrics {
     wait_ms: f64,
     pace_ms: f64,
     mean_unconfirmed: f64,
+    mean_queue_ms: f64,
+    peak_queue_ms: f64,
+    mean_input_ms: f64,
+    peak_input_ms: f64,
+    confirmed_dispatches: usize,
+    discounted: usize,
     // Wall-clock estimates are meaningless in virtual runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     recommendations: Option<[u64; 2]>,
@@ -141,6 +151,14 @@ struct Metrics {
 struct Peer {
     submitted: Vec<u32>,
     applied: Vec<[u32; 2]>,
+    // GGRS can revise a queued pair before the game consumes it. Only
+    // revisions to already dispatched inputs incur native replay work.
+    dispatched: Vec<[u32; 2]>,
+    pending: VecDeque<u64>,
+    sampled: Vec<u64>,
+    repair_from: Option<usize>,
+    previous_known: bool,
+    ready: u64,
     confirmed: usize,
     next: u64,
     deadline: u64,
@@ -170,6 +188,66 @@ impl Peer {
             self.over_budget = self.window > 30 * target + 15;
             self.window = 0;
         }
+    }
+
+    fn event(&self, capacity: usize) -> (u64, bool) {
+        if !self.pending.is_empty() && (self.pending.len() >= capacity || self.ready <= self.next) {
+            (self.ready, true)
+        } else {
+            (self.next, false)
+        }
+    }
+
+    fn revise(&mut self, from: usize) {
+        if from < self.dispatched.len() {
+            self.repair_from = Some(self.repair_from.map_or(from, |old| old.min(from)));
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        now: u64,
+        seat: usize,
+        frames: usize,
+        pad: usize,
+        model: Model,
+    ) -> Result<()> {
+        let sent = self.pending.pop_front().ok_or("empty input queue")?;
+        let n = self.dispatched.len();
+        let from = self.repair_from.take().unwrap_or(n);
+        if n - from > MAX_PREDICTION {
+            return Err("native replay exceeds checkpoint history".into());
+        }
+        self.dispatched.truncate(from);
+        self.dispatched.extend_from_slice(&self.applied[from..=n]);
+        let width = n.min(frames + pad).saturating_sub(from.max(pad));
+        if width > 0 {
+            self.metrics.corrections += 1;
+            self.metrics.replayed += width;
+            self.metrics.peak_depth = self.metrics.peak_depth.max(width as u8);
+        }
+        if n < frames {
+            let age = (now - sent) as f64 / 1000.;
+            self.metrics.mean_queue_ms += age;
+            self.metrics.peak_queue_ms = self.metrics.peak_queue_ms.max(age);
+            self.metrics.confirmed_dispatches += usize::from(n < self.confirmed);
+        }
+        if (pad..frames + pad).contains(&n) {
+            let age = (now - self.sampled[n - pad]) as f64 / 1000.;
+            self.metrics.mean_input_ms += age;
+            self.metrics.peak_input_ms = self.metrics.peak_input_ms.max(age);
+        }
+        let mut work = model.scenario.work(seat, n, (n - from) as u8, model.cost);
+        // Sensitivity test only: no discount on the first known step, a
+        // repair, or a boundary that may need a full prediction base.
+        let known = n < self.confirmed;
+        if model.saving_us != 0 && known && self.previous_known && n == from && n < frames {
+            work -= model.saving_us;
+            self.metrics.discounted += 1;
+        }
+        self.previous_known = known;
+        self.ready = now + FRAME.max(work);
+        Ok(())
     }
 
     fn check(&mut self, seat: usize, delay: usize, tape: &Tape, confirmed: usize) -> Result<()> {
@@ -207,14 +285,24 @@ struct Row {
     peers: [Metrics; 2],
 }
 
-fn run(
-    tape: &Tape,
+#[derive(Clone, Copy)]
+struct Model {
     scenario: Scenario,
-    policy: Policy,
-    delay: u8,
-    realtime: bool,
     cost: CorrectionCost,
-) -> Result<Row> {
+    capacity: usize,
+    saving_us: u64,
+}
+
+fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool) -> Result<Row> {
+    let Model {
+        scenario, capacity, ..
+    } = model;
+    if model.saving_us > 3_000 {
+        return Err("confirmed saving exceeds 3000 us".into());
+    }
+    if capacity > 4 {
+        return Err("input queue capacity exceeds four".into());
+    }
     let frames = tape.inputs.len();
     if !(1..=ROUND_LIMIT).contains(&frames) || (realtime && frames > 1200) {
         return Err("invalid recording length".into());
@@ -257,8 +345,9 @@ fn run(
     let clock = Instant::now();
     let pad = usize::from(delay);
     loop {
-        let i = usize::from(peers[1].next < peers[0].next);
-        let mut now = peers[i].next;
+        let events = peers.each_ref().map(|p| p.event(capacity));
+        let i = usize::from(events[1].0 < events[0].0);
+        let (mut now, dispatch) = events[i];
         if now == u64::MAX {
             break;
         }
@@ -270,12 +359,21 @@ fn run(
         // Integrate the signed difference over time, not over scheduler turns.
         // Simultaneous dispatches cannot create a lead or an earlier delivery.
         if now > last {
-            let [a, b] = peers.each_ref().map(|p| p.applied.len().min(frames));
+            let [a, b] = peers.each_ref().map(|p| p.dispatched.len().min(frames));
             lead_time += (a as i64 - b as i64) * (now - last) as i64;
             peak_lead = peak_lead.max(a.abs_diff(b));
             last = now;
         }
         let peer = &mut peers[i];
+        if dispatch {
+            peer.dispatch(now, i, frames, pad, model)?;
+            if peer.dispatched.len() <= frames {
+                elapsed = elapsed.max(peer.ready);
+            }
+            // A full queue blocked production. Do not backdate missed samples.
+            peer.next = peer.next.max(now);
+            continue;
+        }
         let session = &mut sessions[i];
         let n = peer.applied.len();
         if peer.wait_start.is_none() {
@@ -303,6 +401,7 @@ fn run(
                 peer.metrics.pace_ms += (now - start) as f64 / 1000.;
             }
             peer.deadline = now + interval;
+            peer.sampled.push(now);
         }
         link.borrow_mut().now = now;
         // Repeat the last mask during drain. A fabricated release could
@@ -328,24 +427,29 @@ fn run(
         peer.submitted.push(input);
         decision.validate(&peer.submitted, pad, i, peer.confirmed, 0)?;
         let from = n - decision.redo.len();
+        // Publish only a validated advance, just like the launcher. A wait
+        // that rewound GGRS is folded into the next successful decision.
+        peer.revise(from);
         peer.applied.truncate(from);
         peer.applied.extend(decision.redo);
         peer.applied.push(decision.next);
         peer.check(i, pad, tape, decision.confirmed)?;
-        // Count only the part of each replay inside the delayed source, even
-        // when the last late packet is processed on a drain poll.
-        let width = n.min(frames + pad).saturating_sub(from.max(pad));
-        if width > 0 {
-            peer.metrics.corrections += 1;
-            peer.metrics.replayed += width;
-            peer.metrics.peak_depth = peer.metrics.peak_depth.max(width as u8);
+        peer.pending.push_back(now);
+        if peer.pending.len() == 1 && peer.ready <= now {
+            peer.dispatch(now, i, frames, pad, model)?;
+            if n < frames {
+                elapsed = elapsed.max(peer.ready);
+            }
         }
-        peer.next = now + FRAME.max(scenario.work(i, n, depth, cost));
+        peer.next = if capacity == 0 {
+            peer.ready
+        } else {
+            now + FRAME
+        };
         if n < frames {
             peer.sample(pad);
             peer.metrics.waits += usize::from(wait != 0);
             peer.metrics.wait_ms += wait as f64 / 1000.;
-            elapsed = elapsed.max(peer.next);
             if realtime && n + 1 == frames {
                 let rec = session.take_wait_recommendations();
                 peer.metrics.recommendations = Some([rec.seen, rec.accepted]);
@@ -355,6 +459,11 @@ fn run(
             peer.next = u64::MAX;
         } else if n >= frames + pad + MAX_PREDICTION {
             return Err("failed to drain all recorded inputs".into());
+        }
+    }
+    for peer in &peers {
+        if peer.dispatched != peer.applied || !peer.pending.is_empty() {
+            return Err("native dispatch did not converge to the verified timeline".into());
         }
     }
     Ok(Row {
@@ -368,6 +477,8 @@ fn run(
         peak_lead,
         peers: peers.map(|mut p| {
             p.metrics.mean_unconfirmed /= frames as f64;
+            p.metrics.mean_queue_ms /= frames as f64;
+            p.metrics.mean_input_ms /= frames as f64;
             p.metrics
         }),
     })
@@ -382,13 +493,17 @@ fn main() -> Result<()> {
             for &delay in &request.delays {
                 for &policy in &request.policies {
                     rows.push(
-                        run(
+                        simulate(
                             tape,
-                            scenario,
+                            Model {
+                                scenario,
+                                capacity: request.input_queue,
+                                saving_us: request.confirmed_saving_us,
+                                cost: request.correction_cost,
+                            },
                             policy,
                             delay,
                             request.realtime,
-                            request.correction_cost,
                         )
                         .map_err(|e| {
                             format!(
@@ -430,11 +545,116 @@ mod tests {
         assert!(row.peers.iter().all(|p| p.verified == 600));
     }
 
+    fn run(
+        tape: &Tape,
+        scenario: Scenario,
+        policy: Policy,
+        delay: u8,
+        realtime: bool,
+        cost: CorrectionCost,
+    ) -> Result<Row> {
+        simulate(
+            tape,
+            Model {
+                scenario,
+                cost,
+                capacity: 0,
+                saving_us: 0,
+            },
+            policy,
+            delay,
+            realtime,
+        )
+    }
+
     fn tape(n: usize) -> Tape {
         Tape {
             round: 1,
             inputs: (0..n).map(|i| [(i / 5) as u8, (i / 7) as u8]).collect(),
         }
+    }
+
+    #[test]
+    fn queue_blocks_without_dropping_inputs_and_drains_delayed_changes() {
+        let mut inputs = tape(360);
+        inputs.inputs[359] = [251, 255];
+        for capacity in [0, 1, 2, 4] {
+            for delay in [0, 1, 9] {
+                let model = Model {
+                    scenario: Scenario::Burst,
+                    cost: CorrectionCost::Dense,
+                    capacity,
+                    saving_us: 0,
+                };
+                let row = simulate(&inputs, model, Policy::Free, delay, false).unwrap();
+                for p in &row.peers {
+                    assert_eq!(p.verified, 360);
+                    assert!(p.mean_queue_ms <= p.peak_queue_ms);
+                    assert!(usize::from(p.peak_depth) <= MAX_PREDICTION);
+                }
+                assert_eq!(row.peers[0].peak_queue_ms > 0., capacity > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn revisions_to_pending_inputs_do_not_charge_native_replay() {
+        let mut peer = Peer {
+            applied: vec![[1, 0], [2, 1], [3, 1]],
+            dispatched: vec![[1, 0]],
+            pending: VecDeque::from([FRAME, 2 * FRAME]),
+            sampled: vec![0, FRAME, 2 * FRAME],
+            confirmed: 3,
+            ..Peer::default()
+        };
+        let model = Model {
+            scenario: Scenario::Equal,
+            cost: CorrectionCost::Dense,
+            capacity: 2,
+            saving_us: 1000,
+        };
+        peer.revise(1);
+        peer.dispatch(2 * FRAME, 0, 3, 0, model).unwrap();
+        assert_eq!(peer.metrics.replayed, 0);
+        assert_eq!(peer.dispatched[1], [2, 1]);
+        assert_eq!(peer.metrics.confirmed_dispatches, 1);
+        assert_eq!(peer.metrics.peak_queue_ms, FRAME as f64 / 1000.);
+        // Preserve even an unchanged prefix of a requested rewind.
+        peer.revise(0);
+        peer.dispatch(3 * FRAME, 0, 3, 0, model).unwrap();
+        assert_eq!(peer.metrics.replayed, 2);
+        assert_eq!(peer.metrics.discounted, 0);
+    }
+
+    #[test]
+    fn delay_ages_source_inputs_not_neutral_padding() {
+        let row = run(
+            &tape(1),
+            Scenario::Equal,
+            Policy::Free,
+            1,
+            false,
+            CorrectionCost::Dense,
+        )
+        .unwrap();
+        for p in row.peers {
+            assert_eq!(p.mean_input_ms, FRAME as f64 / 1000.);
+            assert_eq!(p.mean_queue_ms, 0.);
+        }
+    }
+
+    #[test]
+    fn discount_only_applies_inside_a_known_streak() {
+        let model = Model {
+            scenario: Scenario::SlowGuest,
+            capacity: 0,
+            cost: CorrectionCost::Dense,
+            saving_us: 1000,
+        };
+        let row = simulate(&tape(60), model, Policy::Free, 9, false).unwrap();
+        assert_eq!(row.peers[1].discounted, 59);
+        assert_eq!(row.peers[1].confirmed_dispatches, 60);
+        assert!(row.hz > 59.);
     }
 
     #[test]

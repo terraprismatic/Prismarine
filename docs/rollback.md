@@ -221,6 +221,54 @@ replayed 117 ticks, paced 63 ms and waited 93 ms; the guest logged zero
 for all three at 33.4 Hz. Compare reversed seats with forward timing and
 real-time `current` before changing live delay or pacing.
 
+### Bounded input production and confirmed capture experiments
+
+`--input-queue N` allows up to N (0–4) pending advances between GGRS
+and modeled native dispatch. Zero couples them as before. A separate 60 Hz
+producer reads the next recorded mask only when there is space. It never
+backdates samples after blocking. Only successful validated decisions are
+published; a rewind while waiting is included with the next advance. Updates
+still pending consume the corrected pair, while an already dispatched suffix
+is repaired from the earliest requested rewind. Dispatch must drain and
+converge to the verified timeline. There is no faster-than-60-Hz native
+catch-up or change to live input sampling. Lead and Hz follow native dispatch,
+`mean_unconfirmed` follows the producer. JSON queue residence measures time
+from publication to dispatch. Input age measures first submission attempt to
+corresponding delayed source dispatch, including prediction waits and delay,
+not time before sampling, rendering, or end-to-end controller latency.
+
+`--confirmed-saving-us N` subtracts a hypothetical 0–3000 us of work only
+when both this dispatch and the previous one were known at their respective
+dispatches, without a current rewind. It never discounts a recapture. This
+assumes a way to know the next decision before finishing capture; the native
+observer currently captures first. It is a sensitivity test, not proof that
+those checkpoints can be dropped. A shorter job already under the 60 Hz
+floor changes neither its next deadline nor throughput.
+
+On `08400fd4-arena` matches `5c62660c7cff9ba9` and `06d91479b66a00d8`,
+use `--limit 1080 --correction-cost dense --policies free --delays 0 1
+--json` with each setting below. Each row aggregates 24 cases (two rounds
+per match, six scenarios). Hz and age are unweighted means, ticks summed.
+The dense cost is applied even to light sections of the source inputs.
+
+| Change from coupled delay 0 | Model Hz | Replayed ticks | Mean input age ms |
+|---|---:|---:|---:|
+| None | 57.11 | 13818 | <0.01 |
+| Queue 1 | 57.09 | 13884 | 16.80 |
+| Queue 2 | 58.65 | 8322 | 27.95 |
+| Queue 4 | 58.67 | 7853 | 40.41 |
+| Delay 1, coupled | 58.73 | 8021 | 17.03 |
+| Known saving 1000 us | 57.28 | 13697 | <0.01 |
+| Known saving 2000 us | 57.28 | 13691 | <0.01 |
+
+Mamizou/Zanmu R2, `--realtime --policies current --scenarios slow-guest
+--limit 360 --round 2 --correction-cost dense`, repeated in reverse order:
+control 54.11/54.02 Hz, queue 2 55.83/55.77, delay 1 55.91/55.89,
+1000 us saving 54.35/54.38. No GGRS wait recommendations fired. Queue 2
+aged inputs by 32.7–34.8 ms on average versus 17.8–17.9 with delay 1.
+Do not ship a permanent queue on these results. Next compare short bursts
+with a queue that can drain, and measure native delay 0 vs 1 at moderate RTT.
+
 ### Recorded controls
 
 On `5fa9ddd0-arena`, the default virtual sweeps verified both peers in all
@@ -248,6 +296,28 @@ TH19 FPS.** Check variable latency and native correction costs before using
 backlog as a live pacing signal.
 
 ## Native replay batches
+
+For a quick paced pressure check, `--prefix N` on `scripts/replay-trial.py`
+requires a verified shared first-round prefix, not recovered predictions.
+Omit `--game` for a dry run. Both replay seats must also match the original
+through N. The local runner adds a 120-update neutral tail and drains; the
+profile includes these, the source comparison does not. Do not combine with
+movement, loading or post-match probes.
+
+```sh
+PRISMARINE_ENEMY_ARENA=1 PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 python -B scripts/replay-trial.py games/new_gamess/e57f8d584ad1f0f2-logs-host.zip games/new_gamess/e57f8d584ad1f0f2-logs-guest.zip --prefix 1080 --game target/phase1-clean-13922 --profile
+```
+
+Yuuma/Saki `06668e5f` stopped later at frame 3138 (animation validation);
+this prefix does not test that stop. Native `f5abbd5` retains full player
+objects but avoids rereading their prefixes during stage capture. Both
+`016eee13936020bb` (75 ms added each way, 960/1159 corrected ticks) and
+`ef2cc7c6d9f3f52d` (`--no-added-latency`, 192/1) matched all 1080 inputs
+and hashes. In the first 1080 regular polls, count consecutive known pairs
+where `confirmed[seat] > index` on both and `depths[seat] == 0` on the
+second. Pressure yielded 0/0; local yielded 0/1077, with guest median
+`checkpoint_us` 1067. This stresses corrections, not the late-game memory
+load of dense Mamizou/Zanmu. It is not a before/after capture benchmark.
 
 ```powershell
 python -B scripts/replay-batch.py HOST.zip GUEST.zip --game target/phase1-clean-13922 --profiles arena arena128 --uncapped

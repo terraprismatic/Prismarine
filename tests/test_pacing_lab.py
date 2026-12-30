@@ -48,7 +48,9 @@ class PacingLab(unittest.TestCase):
         for r, scenario, policy, delay in product(*(self.request[k] for k in
                                                     ('rounds', 'scenarios', 'policies', 'delays'))):
             frames = len(r['inputs'])
-            peer = dict(corrections=0, replayed=0, peak_depth=0, wait_ms=0, pace_ms=1, verified=frames)
+            peer = dict(corrections=0, replayed=0, peak_depth=0, wait_ms=0, pace_ms=1, verified=frames,
+                        mean_input_ms=0, peak_input_ms=0, mean_queue_ms=0, peak_queue_ms=0,
+                        confirmed_dispatches=0, discounted=0)
             results.append(dict(round=r['round'], scenario=scenario, policy=policy, delay=delay,
                                 frames=frames, hz=60, mean_lead=-0.5, peak_lead=2,
                                 peers=[peer, dict(peer)]))
@@ -79,6 +81,18 @@ class PacingLab(unittest.TestCase):
         self.assertEqual(self.request['policies'], ['free', 'budget', 'trim'])
         self.assertEqual(len(report['results']), 54)
         self.run_mock.assert_called_once()
+
+    def test_input_queue_is_bounded_and_defaults_to_coupled(self):
+        self.assertEqual(json.loads(self.invoke('--json'))['input_queue'], 0)
+        report = json.loads(self.invoke('--json', '--input-queue', '2'))
+        self.assertEqual(self.request['input_queue'], 2)
+        self.assertEqual(report['input_queue'], 2)
+        self.invoke('--input-queue', '5', error='invalid choice', status=2)
+
+    def test_confirmed_saving_is_explicit_and_bounded(self):
+        self.assertIn('1000 us (hypothetical)', self.invoke('--confirmed-saving-us', '1000'))
+        self.assertEqual(self.request['confirmed_saving_us'], 1000)
+        self.invoke('--confirmed-saving-us', '3001', error='expected 0 to 3000', status=2)
 
     def test_dense_correction_cost_is_forwarded_and_reported(self):
         report = json.loads(self.invoke('--correction-cost', 'dense', '--json'))
@@ -159,13 +173,18 @@ class PacingLab(unittest.TestCase):
                 results.append(results[0])
             elif error == 'Incorrect frame count':
                 results[0]['frames'] = 0
+            elif error == 'Invalid input times':
+                results[0]['peers'][0]['mean_input_ms'] = 10
+            elif error == 'Invalid confirmed dispatch counts':
+                results[0]['peers'][0]['discounted'] = 1
             else:
                 results[0]['peers'][1]['verified'] = 0
             result.stdout = json.dumps(results)
             return result
 
         self.run_mock.side_effect = altered
-        for error in ('Missing pacing rows', 'duplicate pacing row', 'Incorrect frame count', 'Unverified source inputs'):
+        for error in ('Missing pacing rows', 'duplicate pacing row', 'Incorrect frame count',
+                      'Invalid input times', 'Invalid confirmed dispatch counts', 'Unverified source inputs'):
             with self.subTest(error=error):
                 self.invoke('--json', error=error)
 

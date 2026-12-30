@@ -26,6 +26,13 @@ def positive(text):
     return value
 
 
+def saving_us(text):
+    value = int(text)
+    if not 0 <= value <= 3000:
+        raise argparse.ArgumentTypeError('expected 0 to 3000 microseconds')
+    return value
+
+
 def verified_inputs(host, guest):
     verify = runpy.run_path(str(SCRIPTS / 'verify-versus.py'))
     session = runpy.run_path(str(SCRIPTS / 'triage-versus.py'))['session']
@@ -67,6 +74,14 @@ def validate(rows, request):
         if not all(number(row[k]) for k in ('hz', 'mean_lead', 'peak_lead')) or not all(
                 number(peer[k]) for peer in peers for k in PEER_FIELDS):
             raise ValueError(f'Invalid pacing metrics for {case}')
+        for peer in peers:
+            for kind in ('queue', 'input'):
+                mean, peak = peer[f'mean_{kind}_ms'], peer[f'peak_{kind}_ms']
+                if not number(mean) or not number(peak) or not 0 <= mean <= peak + 1e-6:
+                    raise ValueError(f'Invalid {kind} times for {case}')
+            known, discounted = peer['confirmed_dispatches'], peer['discounted']
+            if type(known) is not int or type(discounted) is not int or not 0 <= discounted <= known <= frames:
+                raise ValueError(f'Invalid confirmed dispatch counts for {case}')
     if expected:
         raise ValueError(f'Missing pacing rows: {len(expected)} (first: {next(iter(expected))})')
 
@@ -75,13 +90,18 @@ def print_table(report):
     print(f"Match {report['match_id']}  |  build {report['build'] or 'unknown'}"
           f"  |  {'realtime' if report['realtime'] else 'simulated'}")
     print(f"Correction cost: {report['correction_cost']}. Model Hz is not actual performance. Positive mean lead = host ahead.")
-    print('Host / guest metrics: corrections, replayed, peak depth, wait ms, pace ms.')
+    print(f"Input queue: {report['input_queue']}. Host / guest: corrections, replayed, peak depth, wait ms, pace ms.")
+    print(f"Consecutive confirmed saving: {report['confirmed_saving_us']} us (hypothetical).")
     print('Rnd Scenario    Policy  Delay Frames Model Hz Mean lead Peak lead  Host / Guest')
     for row in report['results']:
         peers = ' / '.join(', '.join(f'{peer[k]:g}' for k in PEER_FIELDS) for peer in row['peers'])
         print(f"{row['round']:>3} {row['scenario']:<11} {row['policy']:<7} {row['delay']:>5} "
               f"{row['frames']:>6} {row['hz']:>8.2f} {row['mean_lead']:>+9.2f} "
               f"{row['peak_lead']:>9g}  {peers}")
+        if report['input_queue'] or report['confirmed_saving_us'] or row['delay']:
+            print('  Host / guest: ' + ' / '.join(
+                f"input age mean/peak {p['mean_input_ms']:.2f}/{p['peak_input_ms']:.2f} ms, "
+                f"{p['confirmed_dispatches']} known, {p['discounted']} discounted" for p in row['peers']))
 
 
 def main(argv=None):
@@ -92,6 +112,10 @@ def main(argv=None):
     parser.add_argument('--limit', type=positive, help='Use at most this many source inputs per round')
     parser.add_argument('--delays', type=int, choices=range(10), nargs='+', default=[0, 1, 2])
     parser.add_argument('--scenarios', choices=SCENARIOS, nargs='+', default=list(SCENARIOS))
+    parser.add_argument('--confirmed-saving-us', type=saving_us, default=0,
+                        help='Hypothetical work saved on consecutive known dispatches without rewind (0-3000 us)')
+    parser.add_argument('--input-queue', type=int, choices=range(5), default=0,
+                        help='Maximum pending GGRS updates ahead of native dispatch (0: coupled)')
     parser.add_argument('--correction-cost', choices=('baseline', 'dense'), default='baseline',
                         help='Extra ms per correction: baseline 1 + 2.5/depth tick; dense 4.5 + 4.1/depth tick')
     parser.add_argument('--policies', choices=('free', 'current', 'budget', 'trim'), nargs='+',
@@ -121,7 +145,8 @@ def main(argv=None):
             raise ValueError('Selected rounds must have verified source inputs')
         request = dict(rounds=rounds, delays=list(dict.fromkeys(args.delays)),
                        scenarios=list(dict.fromkeys(args.scenarios)), policies=list(dict.fromkeys(policies)),
-                       realtime=args.realtime, correction_cost=args.correction_cost)
+                       realtime=args.realtime, correction_cost=args.correction_cost, input_queue=args.input_queue,
+                       confirmed_saving_us=args.confirmed_saving_us)
         process = subprocess.run(COMMAND, cwd=SCRIPTS.parent, input=json.dumps(request),
                                  capture_output=True, text=True, encoding='utf8')
         if process.returncode:
@@ -130,7 +155,8 @@ def main(argv=None):
         rows = json.loads(process.stdout)
         validate(rows, request)
         report = dict(match_id=key, build=build, realtime=args.realtime,
-                      correction_cost=args.correction_cost, results=rows)
+                      correction_cost=args.correction_cost, input_queue=args.input_queue,
+                      confirmed_saving_us=args.confirmed_saving_us, results=rows)
         if args.json:
             print(json.dumps(report))
         else:
