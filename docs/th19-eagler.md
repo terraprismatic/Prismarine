@@ -1,0 +1,30 @@
+# TH19 web beta versus native rollback
+
+Source review of [Eagler Touhou `96fcf307`](https://github.com/Ritosa2333/eagler-touhou/tree/96fcf307edba637b14b18e02da48546fed1dda15/ports/th19). Paths below are relative to `ports/th19`. This compares the checked-in runtime, not a measured browser build or a particular room's launcher settings. No cross-engine fidelity or performance equivalence is assumed.
+
+## What runs on a correction
+
+- `web/sdl-runtime/netplay.mjs:47–59,270–324` enables rollback unless mode 1 is requested. Configured delay defaults to zero and accepts 0–8. The live prediction window is eight, like Prismarine. The 8 ms pump accrues separate 60 Hz input and simulation budgets on the same event loop. At 50 ms RTT and zero delay the queue ceiling is four ticks ahead of simulation, **not** four frames of mandatory delay. It can keep sending during a confirmation stall, but not while synchronous simulation blocks the event loop. It budgets up to three simulation advances, avoiding some intermediate draws.
+- `web/sdl-runtime/rollback-session.mjs:4–91` predicts held controls except bomb, pause and touch displacement. After three recent short directional runs it can predict a release at the third tick of a new direction. Receipts accumulate until reconciliation. The earliest mismatching prediction starts the repair; the predictor can also invalidate the remaining unconfirmed suffix. It saves pre-step state only for speculative frames, including frames with an exact remote mask beyond a hole. A corrected step with contiguous known inputs needs no new save. This does not mean one save per rewind.
+- `web/sdl-runtime/native-adapter.mjs` suppresses presentation during resimulation, buffers sound commands for confirmation and requests a selected-state hash every 120 steps. `web/cpp/sdl/Application.cpp:6134–6164,6210–6264` restricts speculation around transitions, runs the ordinary local game tick with injected controls and gates drawing. Animation clocks still advance. The hash covers selected player, rule, projectile and enemy fields, not the entire checkpoint. A less frequent check is not evidence that fewer objects need restoring.
+- `web/cpp/game/WorldCheckpoint.hpp` copies two typed worlds and root ECL VMs, rebinds VM references and saves both shared animation RNG streams. `web/cpp/sdl/ApplicationCheckpoint.inc` also retains mutable HUD, effect and animation state. Immutable resources remain external; generation checks protect restore. Up to 16 outstanding handles and eight released snapshots for reuse do not imply allocation-free copying. This is a C++/WASM game implementation, not a snapshot of `th19.exe` or WASM linear memory.
+- `tests/pressure-browser-smoke.mjs` tests memory growth and save/load/re-step hashes. It saves periodically and presents only the last step in a 200-tick loop. It is not a 60 Hz multiplayer comparison. The reported cosmetic differences cannot be attributed to a specific optimization from these sources alone.
+
+## How often could a speculative-only policy matter?
+
+Original `08400fd4-arena`, session `155eac2013d2c5f2`, delay 0. Both matches verified host first with `scripts/verify-versus.py --pacing`. Use complete launcher windows only. These are counts for Prismarine's observed schedule, not predictions of the beta's schedule.
+
+| Match | Seat | Advances | Prior backlog sum | Launcher outstanding sum | Both inputs known at dispatch | Interior confirmed / replay ticks |
+|---|---|---:|---:|---:|---:|---:|
+| `06d91479b66a00d8` Reimu/Marisa | Host | 19440 | 42363 | 59930 | 1873 (9.63%) | 224 / 9580 |
+| | Guest | 19440 | 7979 | 12176 | 15243 (78.41%) | 74 / 1865 |
+| `5c62660c7cff9ba9` Mamizou/Zanmu | Host | 13920 | 26855 | 40194 | 581 (4.17%) | 295 / 7043 |
+| | Guest | 13920 | 2880 | 6647 | 10153 (72.94%) | 82 / 900 |
+
+Reproduction: select `session.txt` lines by `trial_log.match` ordinal (1 and 2 respectively), restarting the frame count each round. At regular zero-based poll `n`, `b = n - cumulative worlds through that poll` counts prior unconfirmed updates. The launcher includes the proposed update: `u = n + 1 - decision.confirmed` (`src/trial.rs:684–698`). Thus `b = max(u - 1, 0)`. In each complete block the number with `u = 0` is **60 + sum(b) − logged unconfirmed**. This recovers counts, not individual timestamps. Check the frame endpoint, the sum of seat depths against `corrected`, and that the count lies between zero and the number of polls with `b = 0`. All 324 and 232 windows per seat respectively passed. Exclude result polls and partial tails.
+
+For replay depth `d`, `max(0, d - b - 1)` counts intermediate post-step states strictly before the confirmed boundary. Keep the final state and the boundary before any remaining speculation. This measures only one possible opportunity, not safe deletions. `crates/th19/src/stage/replay/network.rs:1378–1518` consumes checkpoints for confirmed worlds, input preflight and results; `late.rs` recaptures and `retire.rs::adopt` checks adjacent lifetimes. Even a frame never rewound can contain a short-lived native allocation. A compact confirmed path would need equivalent hashes, result handling, ownership and a valid base for the next prediction.
+
+## Next discriminating test
+
+The guest spent 48 complete Mamizou/Zanmu windows with every input known; the host had none. Reducing guest work could indirectly lower host prediction depth if guest dispatch is limiting progress. It cannot be assumed to recover the entire checkpoint time. First measure consecutive fully known updates and checkpoint/forward costs on a newer paired build with seats reversed. Separately model bounded input production during a stalled simulation versus today's one submission per native dispatch. Count queued-input age, peak depth, replayed ticks and throughput; do not invent additional device samples or report a queue as free responsiveness. Retain native per-world verification. Test the directional predictor independently of bomb suppression and scheduling before considering live changes.

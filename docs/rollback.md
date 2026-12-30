@@ -196,6 +196,9 @@ and, in real time, recommendations `[seen, accepted]`.
 
 ### Continuous trial timing comparison
 
+See the [TH19 web beta comparison](th19-eagler.md) for the speculative-only
+checkpoint policy and how to recover on-time input counts from paired logs.
+
 All nine `08400fd4-arena` matches used delay zero. Across sessions
 `155eac2013d2c5f2`, `2fd601ccd6e7a3bd` and `95a9825edf29212c` the host
 replayed 66,366 ticks vs 6,357 on the guest (includes two interrupted
