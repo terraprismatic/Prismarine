@@ -162,6 +162,73 @@ class ProfileTrial(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r'recapture animation_ns.*' + error):
                     profile['summarize']([row])
 
+    def test_sprite_pages_use_only_calls_with_totals(self):
+        def profiled(calls, capture, recapture, corrected=1):
+            return dict(window(calls, calls, corrected, corrected),
+                        checkpoint_components=dict(capture=capture, recapture=recapture))
+
+        first = dict(dirty=8, candidates=4, unchanged=3, copied=1, bytes=4096,
+                     detached=2, recycled=1, sampled=1, first_chunk_sum=0)
+        second = dict(dirty=16, candidates=12, unchanged=5, copied=7, bytes=28672,
+                      detached=4, recycled=5, sampled=3, first_chunk_sum=20)
+        empty = dict.fromkeys(first, 0)
+        start = [dict(event='network_start', round=1)]
+        ticks = [dict(event='network_tick')] * 6
+        corrections = [dict(event='network_corrected', applied=[[1, 2]])] * 3
+        end = [window(1, 0, 0, 0), dict(event='confirmed_knockout')]
+        self.paired(
+            start + ticks + corrections + [
+                profiled(1, dict(checkpoint_sample(1, 4), sprite_pages=first), checkpoint_sample(1, 4)),
+                profiled(3, dict(checkpoint_sample(3, 4), sprite_pages=second),
+                         dict(checkpoint_sample(1, 4), sprite_pages=first)),
+                profiled(2, checkpoint_sample(2, 4), checkpoint_sample(1, 4)),
+            ] + end,
+            start + ticks[:1] + [profiled(1, checkpoint_sample(1, 1),
+                                          dict(checkpoint_sample(0, 0), sprite_pages=empty),
+                                          corrected=0)] + end,
+        )
+        output = StringIO()
+        with redirect_stdout(output):
+            profile['report'](self.archive)
+        host, guest = output.getvalue().split('guest round 1:')
+        self.assertIn('  capture sprite pages (per call, 4 sampled calls): '
+                      'dirty=6.000  candidates=4.000  unchanged=2.000  copied=2.000  bytes=8192.000  '
+                      'detached=1.500  recycled=1.500  sampled=1.000\n'
+                      '    reuse (recycled/copied)=75.0%  equality (unchanged/candidates)=50.0%  '
+                      'average sampled chunk (zero-based 64-byte index)=5.000', host)
+        self.assertIn('  recapture sprite pages (per call, 1 sampled calls): '
+                      'dirty=8.000  candidates=4.000  unchanged=3.000  copied=1.000  bytes=4096.000  '
+                      'detached=2.000  recycled=1.000  sampled=1.000\n'
+                      '    reuse (recycled/copied)=100.0%  equality (unchanged/candidates)=75.0%  '
+                      'average sampled chunk (zero-based 64-byte index)=0.000', host)
+        self.assertNotIn('  capture sprite pages', guest)
+        self.assertIn('  recapture sprite pages (per call, 0 sampled calls): '
+                      'dirty=n/a  candidates=n/a  unchanged=n/a  copied=n/a  bytes=n/a  '
+                      'detached=n/a  recycled=n/a  sampled=n/a\n'
+                      '    reuse (recycled/copied)=n/a  equality (unchanged/candidates)=n/a  '
+                      'average sampled chunk (zero-based 64-byte index)=n/a', guest)
+
+    def test_invalid_sprite_page_totals(self):
+        totals = dict(dirty=0, candidates=0, unchanged=0, copied=0, bytes=0,
+                      detached=0, recycled=0, sampled=0, first_chunk_sum=0)
+        for pages, error in [
+            (None, ' must be an object with keys'),
+            (list(totals), ' must be an object with keys'),
+            ({k: v for k, v in totals.items() if k != 'sampled'}, ' must be an object with keys'),
+            (dict(totals, extra=0), ' must be an object with keys'),
+            (dict(totals, dirty=True), r'\.dirty: expected a nonnegative integer'),
+            (dict(totals, bytes=0.0), r'\.bytes: expected a nonnegative integer'),
+            (dict(totals, first_chunk_sum=-1), r'\.first_chunk_sum: expected a nonnegative integer'),
+        ]:
+            with self.subTest(pages=pages):
+                row = window()
+                row['checkpoint_components'] = dict(
+                    capture=checkpoint_sample(1, 0),
+                    recapture=dict(checkpoint_sample(1, 0), sprite_pages=pages),
+                )
+                with self.assertRaisesRegex(ValueError, 'recapture sprite_pages' + error):
+                    profile['summarize']([row])
+
     def test_invalid_profiles(self):
         def complete(n):
             return [dict(event='network_start', round=n), dict(event='network_tick'),

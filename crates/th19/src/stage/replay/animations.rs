@@ -87,7 +87,12 @@ pub(super) fn capture(
     }
     let dirty = if let (Some(last), Some(pool)) = (prior, live.pools.get(&manager)) {
         let mut dirty = vec![false; LEN.div_ceil(PAGE)];
-        for &i in pool.changes(last, stage)?.iter() {
+        let changed = pool.changes(last, stage)?;
+        #[cfg(feature = "trial-replay")]
+        if let Some(t) = timer.as_mut() {
+            t.sprite_pages.dirty += changed.len() as u64;
+        }
+        for &i in changed.iter() {
             dirty[i] = true;
         }
         Some(dirty)
@@ -98,6 +103,8 @@ pub(super) fn capture(
     if let Some(t) = timer.as_mut() {
         t.switch(profile::Component::Blocks);
     }
+    #[cfg(feature = "trial-replay")]
+    let mut stats = timer.as_mut().map(|t| std::mem::take(&mut t.sprite_pages));
     let mut copy = |stage: &mut Stage, address, len, name| {
         let data = buffer.get_mut(..len).ok_or("short animation scratch")?;
         if name == "sprites"
@@ -120,6 +127,8 @@ pub(super) fn capture(
             }
             let reader = live.reader(manager, LEN)?;
             let mut region = old.clone();
+            #[cfg(feature = "trial-replay")]
+            let mut first = true;
             for (i, page) in old.pages.iter().enumerate() {
                 let offset = address - manager + i * PAGE;
                 if dirty
@@ -128,10 +137,22 @@ pub(super) fn capture(
                 {
                     continue;
                 }
-                if !reader.same_bytes(offset, page)? {
-                    region.pages[i] = pages::read(&reader, address + i * PAGE, page.len())?;
-                    stage.fresh_bytes += page.len();
+                if reader.same_bytes(offset, page)? {
+                    #[cfg(feature = "trial-replay")]
+                    if let Some(s) = stats.as_mut() {
+                        s.unchanged();
+                    }
+                    continue;
                 }
+                let (next, _recycled) =
+                    pages::read_with_reuse(&reader, address + i * PAGE, page.len())?;
+                #[cfg(feature = "trial-replay")]
+                if let Some(s) = stats.as_mut() {
+                    s.changed(page, &next, _recycled, first);
+                    first = false;
+                }
+                region.pages[i] = next;
+                stage.fresh_bytes += page.len();
             }
             stage.bytes += len;
             stage.regions.insert(address, region);
@@ -190,6 +211,7 @@ pub(super) fn capture(
     let sprites = walk_saved(stage, manager, reserve, ensure)?;
     #[cfg(feature = "trial-replay")]
     if let Some(t) = timer.as_mut() {
+        t.sprite_pages = stats.unwrap();
         t.switch(profile::Component::Effects);
     }
     effects(

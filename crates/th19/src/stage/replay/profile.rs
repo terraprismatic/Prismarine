@@ -40,8 +40,44 @@ pub(super) enum Component {
 
 const COMPONENTS: usize = Component::Meshes as usize + 1;
 
+#[derive(Default, serde::Serialize)]
+pub(super) struct SpritePages {
+    pub(super) dirty: u64,
+    candidates: u64,
+    unchanged: u64,
+    copied: u64,
+    bytes: u64,
+    detached: u64,
+    recycled: u64,
+    sampled: u64,
+    first_chunk_sum: u64,
+}
+
+impl SpritePages {
+    pub(super) fn unchanged(&mut self) {
+        self.candidates += 1;
+        self.unchanged += 1;
+    }
+
+    pub(super) fn changed(&mut self, old: &[u8], new: &[u8], recycled: bool, first: bool) {
+        self.candidates += 1;
+        self.copied += 1;
+        self.bytes += new.len() as u64;
+        self.recycled += u64::from(recycled);
+        self.detached += u64::from(first);
+        // Sample saved bytes only; never reread the game for diagnostics.
+        if self.copied % 31 == 1
+            && let Some(i) = old.chunks(64).zip(new.chunks(64)).position(|(a, b)| a != b)
+        {
+            self.sampled += 1;
+            self.first_chunk_sum += i as u64;
+        }
+    }
+}
+
 #[derive(Default)]
 struct CheckpointStats {
+    sprite_pages: SpritePages,
     calls: u32,
     ns: [u64; COMPONENTS],
 }
@@ -50,7 +86,7 @@ impl CheckpointStats {
     fn event(&self) -> serde_json::Value {
         use Component::*;
         let animations: u64 = self.ns[AnimationSetup as usize..].iter().sum();
-        json!({"calls":self.calls, "times_ns":{
+        json!({"calls":self.calls, "sprite_pages":self.sprite_pages, "times_ns":{
             "core":self.ns[Core as usize], "ecl":self.ns[Ecl as usize],
             "animations":animations, "other":self.ns[Other as usize]},
             "animation_ns":{
@@ -62,6 +98,7 @@ impl CheckpointStats {
 }
 
 pub(super) struct Checkpoint {
+    pub(super) sprite_pages: SpritePages,
     lane: usize,
     part: Component,
     start: Instant,
@@ -70,6 +107,8 @@ pub(super) struct Checkpoint {
 
 pub(super) fn checkpoint() -> Option<Checkpoint> {
     CHECKPOINT_LANE.get().map(|lane| Checkpoint {
+        sprite_pages: WINDOW
+            .with_borrow_mut(|w| std::mem::take(&mut w.checkpoints[lane].sprite_pages)),
         lane,
         part: Component::Core,
         start: Instant::now(),
@@ -91,6 +130,7 @@ impl Drop for Checkpoint {
         self.switch(self.part);
         WINDOW.with_borrow_mut(|w| {
             let stats = &mut w.checkpoints[self.lane];
+            stats.sprite_pages = std::mem::take(&mut self.sprite_pages);
             stats.calls += 1;
             for (total, ns) in stats.ns.iter_mut().zip(self.ns) {
                 *total += ns;
@@ -296,6 +336,10 @@ mod tests {
         for part in [Capture, Recapture, Recapture] {
             let _outer = time(part);
             let mut sample = checkpoint().unwrap();
+            sample.sprite_pages.unchanged();
+            sample
+                .sprite_pages
+                .changed(&[0; 65], &[&[0u8; 64][..], &[1]].concat(), true, true);
             sample.switch(Component::Ecl);
             sample.switch(Component::AnimationSetup);
             sample.switch(Component::Walk);
@@ -307,6 +351,11 @@ mod tests {
         assert_eq!(event["checkpoint_components"]["recapture"]["calls"], 2);
         for lane in ["capture", "recapture"] {
             let stats = &event["checkpoint_components"][lane];
+            let pages = &stats["sprite_pages"];
+            assert_eq!(pages["candidates"], stats["calls"].as_u64().unwrap() * 2);
+            assert_eq!(pages["recycled"], stats["calls"]);
+            assert_eq!(pages["sampled"], 1);
+            assert_eq!(pages["first_chunk_sum"], 1);
             let phases = stats["animation_ns"].as_object().unwrap();
             assert_eq!(phases.len(), 7);
             let total: u64 = phases.values().map(|n| n.as_u64().unwrap()).sum();

@@ -29,12 +29,22 @@ pub(in crate::stage) fn copy(bytes: &[u8]) -> SharedPage {
 // A reused page already owns the destination buffer. Read straight
 // into it and publish it only after the entire read succeeded.
 pub(super) fn read(memory: &impl GameMemory, address: usize, len: usize) -> Result<SharedPage> {
-    let mut page = spare(len).unwrap_or_else(|| SharedPage::from(&[0u8; PAGE][..len]));
+    read_with_reuse(memory, address, len).map(|(page, _)| page)
+}
+
+pub(super) fn read_with_reuse(
+    memory: &impl GameMemory,
+    address: usize,
+    len: usize,
+) -> Result<(SharedPage, bool)> {
+    let spare = spare(len);
+    let recycled = spare.is_some();
+    let mut page = spare.unwrap_or_else(|| SharedPage::from(&[0u8; PAGE][..len]));
     let unique = SharedPage::get_mut(&mut page).ok_or("shared checkpoint destination")?;
     if !memory.read(address, unique) {
         return Err("unreadable checkpoint page");
     }
-    Ok(page)
+    Ok((page, recycled))
 }
 
 pub(super) fn discard(expired: Stage) {

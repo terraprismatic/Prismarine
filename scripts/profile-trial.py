@@ -2,7 +2,7 @@
 
 Set PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 when running replay-trial.py
 with --profile to collect the optional capture and recapture breakdowns,
-including animation phases when available.
+including animation phases and sprite-page statistics when available.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -22,6 +22,9 @@ RATES = {
 CHECKPOINT_LANES = ('capture', 'recapture')
 COMPONENTS = ('core', 'ecl', 'animations', 'other')
 ANIMATION_PHASES = ('query', 'blocks', 'walk', 'effects', 'background', 'meshes', 'setup')
+SPRITE_PAGE_COUNTS = ('dirty', 'candidates', 'unchanged', 'copied', 'bytes',
+                      'detached', 'recycled', 'sampled')
+SPRITE_PAGE_TOTALS = (*SPRITE_PAGE_COUNTS, 'first_chunk_sum')
 ALLOC = ('forward_alloc', 'forward_free', 'resim_alloc', 'resim_free')
 
 
@@ -106,6 +109,17 @@ def summarize(windows):
                     if sum(phases.values()) != sample['times_ns']['animations']:
                         raise ValueError(f'{lane} animation_ns must sum to times_ns.animations')
                     stats['animation_calls'] += calls
+                if 'sprite_pages' in sample:
+                    pages = sample['sprite_pages']
+                    if not isinstance(pages, dict) or pages.keys() != set(SPRITE_PAGE_TOTALS):
+                        raise ValueError(f'{lane} sprite_pages must be an object with keys: '
+                                         + ', '.join(SPRITE_PAGE_TOTALS))
+                    for field in SPRITE_PAGE_TOTALS:
+                        try:
+                            stats[f'sprite_{field}'] += nonnegative(pages[field])
+                        except ValueError as error:
+                            raise ValueError(f'{lane} sprite_pages.{field}: {error}') from error
+                    stats['sprite_calls'] += calls
         for task in row['tasks']:
             priority, occurrence, calls, total, maximum = task
             if type(priority) is not int:
@@ -115,6 +129,19 @@ def summarize(windows):
             stats[1] += nonnegative(total)
             stats[2] = max(stats[2], nonnegative(maximum))
     return work, times, counts, tasks, checkpoints
+
+
+def report_sprite_pages(lane, stats):
+    calls = stats['sprite_calls']
+    pages = {field: stats[f'sprite_{field}'] for field in SPRITE_PAGE_TOTALS}
+    rates = '  '.join(f'{field}={pages[field] / calls:.3f}' if calls else f'{field}=n/a'
+                      for field in SPRITE_PAGE_COUNTS)
+    reuse = f'{pages["recycled"] / pages["copied"]:.1%}' if pages['copied'] else 'n/a'
+    equality = f'{pages["unchanged"] / pages["candidates"]:.1%}' if pages['candidates'] else 'n/a'
+    chunk = f'{pages["first_chunk_sum"] / pages["sampled"]:.3f}' if pages['sampled'] else 'n/a'
+    print(f'  {lane} sprite pages (per call, {calls} sampled calls): {rates}')
+    print(f'    reuse (recycled/copied)={reuse}  equality (unchanged/candidates)={equality}  '
+          f'average sampled chunk (zero-based 64-byte index)={chunk}')
 
 
 def report(archive, expected_rounds=None):
@@ -163,6 +190,8 @@ def report(archive, expected_rounds=None):
                 rates = '  '.join(f'{phase}={stats[phase] / calls / 1e6:.3f}' if calls
                                   else f'{phase}=n/a' for phase in ANIMATION_PHASES)
                 print(f'  {lane} animation phases (ms/checkpoint, {calls} sampled): {rates}')
+            if 'sprite_calls' in stats:
+                report_sprite_pages(lane, stats)
         print('  inclusive: ' + '; '.join(f'{name}={counts[name]} calls, {times[name] / 1e6:.3f} ms'
                                            for name in ALLOC))
         for lane in ('forward', 'resim'):
