@@ -31,6 +31,26 @@ The trial uses Lunatic, two lives, 300 seconds per round and first to
 two wins. The roster unlock and rules apply to this session. By default,
 create a new room for a rematch.
 
+## In-game menu preview
+
+Choose **Play in TH19** in the launcher, then **Prismarine** below Online VS
+Mode. No server is needed to explore the menus. Select Play Matches for:
+
+- **Public Rooms**: without a signaling URL the list shows ten labeled examples.
+  Move up/down to scroll or click a row to select it, then confirm to try joining.
+  Left jumps to Create Room and right to Refresh. Live listings may not report
+  the host or occupancy. Examples never contact real players.
+- **Private Room**: try a case-sensitive name. Join or Create remembers only
+  the last submitted name in `%APPDATA%/Prismarine/last-private-room.txt` on
+  this PC. It does not send the name or connect yet. Use launcher codes for play.
+- **Quick Match**: offline, shows an unavailable message. With a configured
+  service, searches for a compatible listing and hosts if none is available.
+
+Select the name field to edit. Enter accepts, Esc discards, Ctrl+V pastes,
+Ctrl+Backspace clears. While typing, Z/X/C enter letters. Outside the editor,
+Shot confirms; Charge/X or Bomb goes back. View Replay is a placeholder.
+The in-game connection handoff is experimental; use the launcher for trials.
+
 ## Experimental rematches
 
 Both players should double-click `Play-Rematches.cmd` in the extracted
@@ -72,15 +92,19 @@ For public rooms both players need the same Prismarine build and a configured
 or WS on loopback for development). The default private-code service has no
 public directory. Neither a username nor a room name is an invitation code.
 
-Choose **Play in TH19**. This netplay mode draws a Prismarine option over
-TH19's title screen and takes over menu input; it does not modify the stock
-menu table. Press P1 shot to enter, arrows to navigate and bomb to go back.
+Choose **Play in TH19 → Prismarine → Play Matches**.
 
-- **Host a public room**: left/right selects a character in the title,
-  up/down changes it, shot publishes the room. Titles use up to 24 ASCII
-  letters, digits, spaces, dots, hyphens or underscores.
-- **Browse compatible rooms**: select a public listing or refresh it.
-- **Quick queue**: joins the first compatible listing or opens a public
+- **Public Rooms → Create Room**: edit your title, accept, then confirm
+  Create Room. Use up to 24 ASCII letters, digits, spaces, dots, hyphens
+  or underscores. Leading and trailing spaces aren't accepted.
+- **Public Rooms** shows nine rooms at a time, including other versions.
+  Up/down wrap through rooms; left/right select Create Room or Refresh.
+  Select a room to see why it can't be joined. The live list refreshes every
+  seven seconds. The launcher rechecks the selected listing before joining.
+  Player names and seat counts are examples offline and unavailable live.
+- **Allow spectators** on the public and private forms is a preview control
+  only. Toggling it does not publish a spectator policy or enable watching.
+- **Quick Match** joins the first compatible listing or opens a public
   `Quick Match` room if none is available. If both players host at once,
   cancel one search and join from the browser. This is not a ranked queue.
 - Press bomb while waiting to cancel. Once connected, the game navigates
@@ -92,7 +116,12 @@ Direct play shares network addresses with the opponent. The launcher logs
 connection status, including the opponent's username. Single match by default.
 
 For a standalone smoke test, `prismarine-versus.exe --menu-test` checks
-submission of the title overlay and exits without connecting to a room server.
+navigation, sample listings, scripted edits and stock VS dispatch without
+connecting to a room server. With a clean standalone install and existing
+score files, `python -B scripts/capture-menu.py --launcher PATH_TO_EXE
+--game TH19_DIRECTORY --output target/ui --width 640 --burst` also captures
+TH19 client screenshots in a fresh folder. Use `--width 1280` for the
+larger window. The helper changes only a temporary copy of the profile.
 
 ## Experimental arena builds
 
@@ -134,7 +163,13 @@ Keep Junowen and other modules out of the selected folder.
 - For a detailed repeat, set PRISMARINE_FULL_LOG=1 on both PCs before launch.
   Either player can set PRISMARINE_STRICT=1 to stop on the first mismatch.
   Remove the variables to return to the defaults.
-- If Prismarine was interrupted, close TH19 before restarting. Check for
+- If the TH19 window disappears, leave Prismarine open while it collects
+  logs. Check Task Manager for `th19.exe` if the launcher reports a PID.
+  If **Play in TH19** timed out before finding an opponent and the launcher
+  offers a retry, wait until TH19 has exited, then choose **Play in TH19**
+  again from the same extracted trial. It moves the verified menu files to
+  `logs/menu-*.backup` before relaunching. It never ends a game process.
+- For other interruptions, close TH19 before restarting. Check for
   leftover d3d9.dll and modules in the game folder. Back up any JSONL
   logs. Only move files you verified belong to the trial by comparing
   them with th19loader.dll and th19_prismarine.dll. Keep unrelated files intact.

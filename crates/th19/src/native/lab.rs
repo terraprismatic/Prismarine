@@ -73,11 +73,11 @@ fn lobby_exchange(action: crate::bridge::LobbyAction) -> Result<crate::bridge::L
     LOBBY.with_borrow_mut(|slot| {
         if slot.is_none() {
             let (port, token) = settings.bridge.ok_or("missing menu endpoint")?;
-            *slot = Some(Wire::connect(None, port, token)?);
+            *slot = Some(Wire::lobby(port, token)?);
         }
         let wire = slot.as_mut().ok_or("missing menu connection")?;
         wire.send(&action)?;
-        let reply = wire.receive::<LobbyReply>()?;
+        let reply = wire.lobby_reply()?;
         match reply {
             LobbyReply::Ready { seat, delay, port, token } => {
                 if seat > 1 || delay > prismarine_rollback::MAX_DELAY || port == 0 {
@@ -180,6 +180,9 @@ unsafe extern "thiscall" fn enemy_factory(
     // Preserve the native wrapper's locking and cleanup around D6BA2.
     let original =
         unsafe { std::mem::transmute::<usize, Factory>(lab_base() + ENEMY_FACTORY.target) };
+    if waiting_for_lobby() {
+        return unsafe { original(this, len, align) };
+    }
     if len != crate::stage::ENEMY_LEN || align != 4 || ENEMY_FACTORY_ACTIVE.replace(true) {
         std::process::abort();
     }
@@ -213,6 +216,9 @@ unsafe extern "C" fn trial_reset() {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(base + TRIAL_RESET.target)() };
     #[cfg(feature = "enemy-arena")]
     TRACKED.get().unwrap().lock().unwrap().enemy.after_reset();
+    if waiting_for_lobby() {
+        return;
+    }
     if let Some(settings) = MODE.get().and_then(|m| m.network()) {
         crate::stage::replay::network::prepare_next_round(base, settings);
         #[cfg(feature = "enemy-arena")]
@@ -221,6 +227,9 @@ unsafe extern "C" fn trial_reset() {
 }
 
 fn trial_selection(base: usize) -> Option<[crate::bridge::Pick; 2]> {
+    if waiting_for_lobby() {
+        return None;
+    }
     let returned = crate::stage::replay::network::returning()
         && crate::observe::word(&LocalMemory, base + layout::ROUND_ROOT) == Some(0);
     if !(AUTO_MENU.load(Ordering::Relaxed) || returned)
@@ -388,7 +397,8 @@ unsafe extern "C" fn allocate_background(len: usize) -> *mut c_void {
             || network_lab()
                 && (crate::stage::replay::spawns::effect_size(len)
                     || game_callers().any(|rva| matches!(rva, 0x1288fb | 0x128919 | 0x128f30))));
-    if effect
+    if !waiting_for_lobby()
+        && effect
         && let Some(registry) = TRACKED.get()
         && let Some(ptr) = crate::stage::replay::spawns::take(len, registry, true)
     {
@@ -488,7 +498,11 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     } else {
         mode.trim()
     };
-    let lobby = marker_text.strip_prefix("title-lobby\n");
+    let lobby = marker_text.strip_prefix("title-lobby\n").or_else(|| {
+        let marker = marker_text.strip_prefix("title-test\n")?;
+        lobby::TEST.store(true, Ordering::Relaxed);
+        Some(marker)
+    });
     let Some(config) = crate::stage::replay::network::parse_marker(lobby.unwrap_or(marker_text)) else {
         return false;
     };
@@ -620,6 +634,10 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     if config.bridge.is_some() {
         scope::register(&mut sites);
         sites.push((hud::TEXT_PASS, hud::draw as *const ()));
+        if waiting_for_lobby() {
+            sites.push((hud::TEXT_LINE, hud::title_line as *const ()));
+            sites.push((hud::MENU_OBJECT, hud::menu_object as *const ()));
+        }
         sites.push((TRIAL_CHARACTER, trial_character as *const ()));
         sites.push((TRIAL_GUEST_CHARACTER, trial_guest_character as *const ()));
         sites.push((TRIAL_CARD, trial_card as *const ()));
@@ -876,9 +894,8 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
             ));
         }
     }
-    // Verify the additional text routine we call directly as well as the
-    // calls we redirect. Leave the game's own glyph calls intact.
-    let extra = config.bridge.is_some().then_some(hud::TEXT_LINE);
+    // Non-menu trials call TEXT_LINE directly without redirecting it.
+    let extra = (config.bridge.is_some() && !waiting_for_lobby()).then_some(hud::TEXT_LINE);
     for site in sites.iter().map(|(site, _)| *site).chain(extra) {
         let mut bytes = [0; 5];
         let mut prefix = [0u8; 6];
@@ -1029,7 +1046,7 @@ unsafe extern "C" fn poll_devices() -> i32 {
     let result =
         unsafe { std::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(base + 0xb8760)() };
     if waiting_for_lobby() {
-        if let Err(reason) = lobby::poll(base).and_then(|_| selection::inject(base, [0; 2])) {
+        if let Err(reason) = lobby::poll(base) {
             crate::stage::replay::end(Err(reason));
         }
         return result;
@@ -1178,6 +1195,7 @@ fn menu_input(base: usize) {
         }
     } else {
         match (screen, cursor, count, mode, matchup, p1, p2) {
+            (1, 2, 8, ..) if crate::stage::replay::network::LOBBY_SETTINGS.get().is_some() => [16, 0, 16],
             (1, 0, 8, ..) | (8, 0..=2, 4, 2, 0, ..) => [0x20, 0, 0x20],
             (1, 1, 8, ..) | (9, 0, 5, ..) | (8, 3, 4, 2, 0, ..) | (11, 0, 19, 2, 0, 0, 0..=1) => {
                 [1, 0, 1]

@@ -4,7 +4,9 @@ Previously Prism. New builds use `prismarine-*` executables and `PRISMARINE_*`
 configuration variables. Extract each build into a fresh folder and use the
 same build on both PCs. Existing recordings remain readable. See the
 [in-game public room prototype](docs/private-trial.md#in-game-public-rooms-development-builds)
-for server requirements and controls.
+for server requirements and controls. Open the [interactive roadmap](docs/ui-roadmap.html)
+in a browser for milestones and open decisions. After editing the
+[Markdown source](docs/ui-roadmap.md), run `python scripts/render-roadmap.py` to refresh it.
 
 Prismarine is a Windows development preview. The standard launcher connects two players, negotiates Versus rules and runs an input and movement test over WebRTC.
 

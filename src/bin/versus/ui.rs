@@ -12,9 +12,6 @@ const ERROR: Color32 = Color32::from_rgb(255, 182, 144);
 const USERNAME_FILE: &str = "username.txt";
 const DEFAULT_USERNAME: &str = "Player";
 
-fn menu_available() -> bool {
-    env::var_os("PRISMARINE_SIGNAL_URL").is_some_and(|url| !url.is_empty())
-}
 
 pub(super) fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -154,11 +151,7 @@ impl Launcher {
             return;
         }
         let in_game_menu = matches!(&mode, Mode::Menu(_));
-        if in_game_menu && !menu_available() {
-            self.error = true;
-            self.status = "Play in TH19 requires a configured PRISMARINE_SIGNAL_URL.".into();
-            return;
-        }
+
         if !valid_name(&self.username) {
             self.error = true;
             self.status = "Enter a username of 1–24 characters: letters, numbers, spaces, _, . or -. No leading or trailing spaces.".into();
@@ -349,20 +342,15 @@ impl Launcher {
                 ui.add(egui::TextEdit::singleline(&mut self.username).char_limit(24).desired_width(160.));
                 ui.colored_label(SUB, "Shared with your opponent.");
             });
-            let available = menu_available();
-            if ui
-                .add_enabled(available, egui::Button::new("Play in TH19"))
-                .clicked()
-            {
+            if ui.button("Play in TH19").clicked() {
                 self.start(Mode::Menu(self.delay));
             }
-            ui.colored_label(
-                SUB,
-                "Host or join named public rooms in TH19. Room listings are public; direct play shares your network address with your opponent.",
-            );
-            if !available {
-                ui.colored_label(SUB, "Requires a configured PRISMARINE_SIGNAL_URL.");
-            }
+            let info = if lobby::signal_url().is_some() {
+                "Browse public rooms or try Quick Match in TH19. Private names are a preview only."
+            } else {
+                "Offline preview: try the menus and sample rooms in TH19. No matches will start."
+            };
+            ui.colored_label(SUB, info);
         });
         ui.add_space(4.);
         self.settings(ui);

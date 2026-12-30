@@ -19,12 +19,18 @@ pub(crate) struct Wire(TcpStream);
 
 impl Wire {
     pub fn connect(listener: Option<TcpListener>, port: u16, token: u128) -> Result<Self> {
-        Self::handshake(listener, port, token, false).map(|(wire, _)| wire)
+        Self::handshake(listener, port, token, false, 3).map(|(wire, _)| wire)
     }
 
     #[cfg(all(windows, target_arch = "x86", feature = "offline-lab"))]
     pub(crate) fn trial(port: u16, token: u128, human: bool) -> Result<(Self, bool)> {
-        Self::handshake(None, port, token, human)
+        Self::handshake(None, port, token, human, 3)
+    }
+
+    #[cfg(all(windows, target_arch = "x86", feature = "offline-lab"))]
+    pub(crate) fn lobby(port: u16, token: u128) -> Result<Self> {
+        Self::handshake(None, port, token, false, crate::bridge::LOBBY_VERSION)
+            .map(|(wire, _)| wire)
     }
 
     fn handshake(
@@ -32,6 +38,7 @@ impl Wire {
         port: u16,
         token: u128,
         allow_rematch: bool,
+        version: u32,
     ) -> Result<(Self, bool)> {
         let host = listener.is_some();
         let stream = if let Some(listener) = listener {
@@ -62,7 +69,7 @@ impl Wire {
             .and_then(|_| stream.set_read_timeout(Some(TIMEOUT)))
             .map_err(|_| "local stream setup failed")?;
         let mut wire = Self(stream);
-        let hello = (3u32, token);
+        let hello = (version, token);
         if !host {
             wire.send(&hello)?;
         }
@@ -94,12 +101,21 @@ impl Wire {
     }
 
     pub(crate) fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Result<T> {
+        self.receive_bounded(MAX_BATCH)
+    }
+
+    #[cfg(all(windows, target_arch = "x86", feature = "offline-lab"))]
+    pub(crate) fn lobby_reply(&mut self) -> Result<crate::bridge::LobbyReply> {
+        self.receive_bounded(crate::bridge::DIRECTORY_LIMIT)
+    }
+
+    fn receive_bounded<T: serde::de::DeserializeOwned>(&mut self, limit: usize) -> Result<T> {
         let mut header = [0; 2];
         self.0
             .read_exact(&mut header)
             .map_err(|_| "local peer stopped")?;
         let len = u16::from_le_bytes(header) as usize;
-        if len == 0 || len > MAX_BATCH {
+        if len == 0 || len > limit {
             return Err("invalid local batch length");
         }
         let mut incoming = vec![0; len];
@@ -107,7 +123,7 @@ impl Wire {
             .read_exact(&mut incoming)
             .map_err(|_| "incomplete local batch")?;
         bincode::DefaultOptions::new()
-            .with_limit(MAX_BATCH as u64)
+            .with_limit(limit as u64)
             .reject_trailing_bytes()
             .deserialize(&incoming)
             .map_err(|_| "invalid local batch")

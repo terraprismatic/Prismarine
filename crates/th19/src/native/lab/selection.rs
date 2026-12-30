@@ -209,7 +209,11 @@ fn focused_keys(keys: &[(i32, u8)]) -> u8 {
 }
 
 pub(super) fn inject(base: usize, pair: [u8; 2]) -> Result<()> {
-    for (side, input) in [pair[0], pair[1], 0].into_iter().enumerate() {
+    inject_devices(base, [pair[0], pair[1], 0])
+}
+
+pub(super) fn inject_devices(base: usize, devices: [u8; 3]) -> Result<()> {
+    for (side, input) in devices.into_iter().enumerate() {
         let addr = base + layout::P1_INPUT + side * layout::INPUT_BLOCK_LEN;
         let mut bytes = [0; layout::INPUT_BLOCK_LEN];
         if !LocalMemory.read(addr + 4 * layout::INPUT_BLOCK_LEN, &mut bytes) {

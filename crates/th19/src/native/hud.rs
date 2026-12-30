@@ -1,5 +1,8 @@
 //! Draw in the game's own text pass, including in exclusive fullscreen.
 //! Only live trial ticks update the counters. Replays never run this pass.
+pub(super) mod panel;
+mod surface;
+
 use super::{LocalMemory, lab_base};
 use crate::{layout::CallSite, observe::GameMemory, probe::report};
 use serde_json::json;
@@ -23,7 +26,8 @@ pub(super) const TEXT_LINE: CallSite = CallSite {
 };
 
 #[repr(C)]
-struct Line {
+#[derive(Clone, Copy)]
+pub(super) struct Line {
     message: [u8; 256],
     position: [f32; 3],
     argb: u32,
@@ -170,6 +174,10 @@ fn overlay_line(text: &str, row: usize, width: u32, height: u32) -> Line {
 }
 
 thread_local! {
+    static LOBBY: Cell<bool> = const { Cell::new(false) };
+    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+    static REVISION: Cell<u64> = const { Cell::new(0) };
+    static TITLE: Cell<Option<bool>> = const { Cell::new(None) };
     static OVERLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static WARNING: RefCell<Option<String>> = const {RefCell::new(None)};
     static STATUS: Cell<Option<Status>> = const { Cell::new(None) };
@@ -218,6 +226,151 @@ pub(crate) fn advance(depth: usize, inputs: [u32; 2]) {
 type TextPass = unsafe extern "thiscall" fn(*mut c_void, u32) -> u32;
 type TextLine = unsafe extern "thiscall" fn(*mut c_void, *mut Line) -> u32;
 
+// Junowen identifies these as the VS matchup selector sprites. Only hide
+// them during our own visit to the native selection screen.
+pub(super) const MENU_OBJECT: CallSite = CallSite {
+    name: "menu_object",
+    rva: 0xcc6cc,
+    instruction: [0xe8, 0x1f, 0x8a, 0xff, 0xff],
+    target: 0xc50f0,
+    target_prefix: &[0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8],
+};
+
+pub(super) unsafe extern "thiscall" fn menu_object(renderer: *mut c_void, obj: *const c_void) {
+    if LOBBY.get() && !obj.is_null() {
+        // SAFETY: the verified v1.10c object renderer receives an ANM object.
+        let id = unsafe { obj.byte_add(0x28).cast::<u32>().read_unaligned() };
+        if (0xb4..=0xc0).contains(&id) {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| report(json!({"event":"matchup_hidden","id":id})));
+            return;
+        }
+    }
+    type Render = unsafe extern "thiscall" fn(*mut c_void, *const c_void);
+    // SAFETY: startup verified the call and target; forward both arguments.
+    unsafe { std::mem::transmute::<usize, Render>(lab_base() + MENU_OBJECT.target)(renderer, obj) };
+}
+
+pub(super) fn lobby(active: bool) {
+    LOBBY.set(active);
+}
+
+const ACTIVE: u32 = 0xff57ffdb;
+const IDLE: u32 = 0xff809490;
+
+#[derive(Default)]
+pub(super) struct Page {
+    pub choices: &'static [&'static str],
+    pub selected: usize,
+    pub panel: Option<panel::Panel>,
+}
+
+pub(super) fn page(page: Option<Page>) {
+    if !page.as_ref().is_some_and(|p| p.panel.is_some()) {
+        surface::clear();
+    }
+    REVISION.set(REVISION.get().wrapping_add(1));
+    PAGE.set(page);
+}
+
+fn lobby_line(text: &str, y: f32, argb: u32, width: u32, height: u32) -> Line {
+    let mut line = overlay_line(text, 0, width, height);
+    line.position = [width as f32 / 2., height as f32 * y / 960., 0.];
+    line.align = [0, 0];
+    line.font = 7;
+    line.shadow = 0;
+    line.argb = argb;
+    line
+}
+
+impl Page {
+    fn draw(&self, base: usize, width: u32, height: u32, draw: &impl Fn(&mut Line)) {
+        let label = |text: &str, y: f32, color: u32| {
+            let mut line = lobby_line(text, y, color, width, height);
+            let mut outline = line;
+            outline.font = 9;
+            outline.argb = 0xff000000;
+            draw(&mut outline);
+            draw(&mut line);
+        };
+        label("Prismarine", 112., 0xffffffff);
+        for (index, text) in self.choices.iter().enumerate() {
+            let y = 480. + (index as f32 - (self.choices.len() as f32 - 1.) / 2.) * 56.;
+            label(text, y, if self.selected == index { ACTIVE } else { IDLE });
+        }
+        if let Some(panel) = &self.panel
+            && !surface::draw(base, width, height, REVISION.get(), || {
+                panel.paint(width, height)
+            })
+        {
+            panel.fallback(width, height, draw);
+        }
+    }
+}
+
+pub(super) fn title(selected: Option<bool>) {
+    TITLE.set(selected);
+}
+
+fn inner_size(base: usize) -> Option<(u32, u32)> {
+    let mut size = [0; 8];
+    if !LocalMemory.read(base + 0x22ee90, &mut size) {
+        return None;
+    }
+    let width = u32::from_le_bytes(size[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(size[4..].try_into().unwrap());
+    ((1..=16384).contains(&width) && (1..=16384).contains(&height)).then_some((width, height))
+}
+
+// As in Junowen, make space above the fourth stock label, not in
+// TH19's action table. Only modify a temporary copy of each text record.
+fn shift_title(line: &mut Line, selected: bool, width: u32, height: u32) -> bool {
+    let online = line.message.starts_with(b"Online VS Mode\0");
+    if online || line.message.starts_with(b"Story Mode\0") || line.message.starts_with(b"VS Mode\0")
+    {
+        line.position[1] -= (height * 50 / 960) as f32;
+    }
+    // TH19 dispatches VS behind the virtual row. Keep both stock labels
+    // idle throughout the decide animation, including the cursor swap.
+    if selected && (online || line.message.starts_with(b"VS Mode\0")) {
+        line.position[0] = (width * 64 / 1280) as f32;
+        line.position[1] = (height * if online { 550 } else { 500 } / 960) as f32;
+        line.argb = if line.font == 9 {
+            0xff404040
+        } else {
+            0xff808060
+        };
+    }
+    online && line.font == 7
+}
+
+pub(super) unsafe extern "thiscall" fn title_line(renderer: *mut c_void, line: *mut Line) -> u32 {
+    let base = lab_base();
+    // SAFETY: verified TEXT_LINE ABI; the original consumes the record synchronously.
+    let original = unsafe { std::mem::transmute::<usize, TextLine>(base + TEXT_LINE.target) };
+    let Some(selected) = TITLE.get() else {
+        return unsafe { original(renderer, line) };
+    };
+    let Some((width, height)) = inner_size(base) else {
+        return unsafe { original(renderer, line) };
+    };
+    // SAFETY: stock text pass supplies a complete Line for this call.
+    let mut stock = unsafe { line.read_unaligned() };
+    if shift_title(&mut stock, selected, width, height) {
+        let mut row = overlay_line("Prismarine", 0, width, height);
+        row.position = [(width * 64 / 1280) as f32, (height * 600 / 960) as f32, 0.];
+        row.shadow = 0;
+        for (font, active, idle) in [(9, 0xff000000, 0xff404040), (7, ACTIVE, IDLE)] {
+            row.font = font;
+            row.argb = if selected { active } else { idle };
+            unsafe { original(renderer, &mut row) };
+        }
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| report(json!({"event":"title_draw","width":width,"height":height})));
+    }
+    unsafe { original(renderer, &mut stock) }
+}
+
 pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -> u32 {
     let base = lab_base();
     // SAFETY: Both calls and function entries were verified at startup.
@@ -225,18 +378,15 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
     let result =
         unsafe { std::mem::transmute::<usize, TextPass>(base + TEXT_PASS.target)(renderer, layer) };
     let status = STATUS.get();
-    if status.is_some() || OVERLAY.with_borrow(|lines| !lines.is_empty()) {
+    if status.is_some()
+        || PAGE.with_borrow(Option::is_some)
+        || OVERLAY.with_borrow(|lines| !lines.is_empty())
+    {
         // Inner render size excludes the letterbox bars. TH19 handles the
         // viewport offset when drawing its own text.
-        let mut size = [0; 8];
-        if !LocalMemory.read(base + 0x22ee90, &mut size) {
+        let Some((width, height)) = inner_size(base) else {
             return result;
-        }
-        let width = u32::from_le_bytes(size[..4].try_into().unwrap());
-        let height = u32::from_le_bytes(size[4..].try_into().unwrap());
-        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
-            return result;
-        }
+        };
         // SAFETY: Startup verified TEXT_LINE. The stock renderer consumes
         // the NUL-terminated record synchronously with the pass's this pointer.
         let draw_line = |line: &mut Line| unsafe {
@@ -246,9 +396,14 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
             for (row, text) in lines.iter().take(16).enumerate() {
                 draw_line(&mut overlay_line(text, row, width, height));
             }
-            if !lines.is_empty() {
+        });
+        PAGE.with_borrow(|page| {
+            if let Some(page) = page {
+                page.draw(base, width, height, &draw_line);
                 static FIRST: std::sync::Once = std::sync::Once::new();
-                FIRST.call_once(|| report(json!({"event":"lobby_draw","width":width,"height":height})));
+                FIRST.call_once(|| {
+                    report(json!({"event":"lobby_draw","width":width,"height":height}))
+                });
             }
         });
         if let Some(status) = status {
@@ -264,6 +419,67 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submenu_is_centered_at_both_display_sizes() {
+        for (w, h) in [(640, 480), (1280, 960)] {
+            for choices in [&["Play", "Replay"][..], &["Public", "Private", "Quick"][..]] {
+                let page = Page {
+                    choices,
+                    ..Page::default()
+                };
+                let lines = RefCell::new(Vec::new());
+                page.draw(0, w, h, &|line| {
+                    if line.font == 7 {
+                        lines.borrow_mut().push(*line);
+                    }
+                });
+                let lines = lines.into_inner();
+                assert_eq!(lines[0].position[1], h as f32 * 112. / 960.);
+                assert!(
+                    lines
+                        .iter()
+                        .all(|l| l.align == [0, 0] && l.position[0] == w as f32 / 2.)
+                );
+                assert_eq!(lines[1].argb, ACTIVE);
+                assert_eq!(lines[2].argb, IDLE);
+                assert_eq!(
+                    lines[1].position[1] + lines[choices.len()].position[1],
+                    h as f32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_selection_masks_the_underlying_vs_decision() {
+        for (label, y) in [("VS Mode", 250.), ("Online VS Mode", 275.)] {
+            let mut line = overlay_line(label, 0, 640, 480);
+            line.font = 7;
+            line.position = [40., 300., 0.];
+            line.argb = 0xffffffff;
+            shift_title(&mut line, true, 640, 480);
+            assert_eq!(line.position, [32., y, 0.]);
+            assert_eq!(line.argb, 0xff808060);
+        }
+    }
+
+    #[test]
+    fn virtual_row_shifts_only_the_three_preceding_labels() {
+        for (width, height) in [(640, 480), (1280, 960)] {
+            for label in ["Story Mode", "VS Mode", "Online VS Mode", "Other"] {
+                let mut line = overlay_line(label, 0, width, height);
+                line.font = 7;
+                line.position[1] = (height * 600 / 960) as f32;
+                assert_eq!(
+                    shift_title(&mut line, false, width, height),
+                    label == "Online VS Mode"
+                );
+                let y = if label == "Other" { 600 } else { 550 };
+                assert_eq!(line.position[1], (height * y / 960) as f32);
+            }
+        }
+    }
 
     #[test]
     fn overlay_text_is_bounded_and_safe_for_native_text() {

@@ -7,7 +7,7 @@ license = "MIT"
 
 [features]
 simulation = ["dep:prismarine-rollback", "dep:ggrs", "dep:sha2"]
-offline-lab = ["simulation", "dep:bincode"]
+offline-lab = ["simulation", "dep:bincode", "dep:windows"]
 scope-audit = ["offline-lab"]
 enemy-arena = ["offline-lab"]
 trial-replay = ["enemy-arena"]
@@ -25,3 +25,7 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(all(windows, target_arch = "x86"))'.dependencies]
 serde_json = "1"
+windows = { version = "0.61.3", optional = true, features = [
+    "Win32_Foundation", "Win32_Graphics_Direct3D9", "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
