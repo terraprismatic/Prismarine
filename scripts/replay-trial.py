@@ -75,7 +75,7 @@ def finalized_count(worlds, finish):
     return min(len(worlds), finish["matched"]) if finish else len(worlds)
 
 
-def prepare_prefix(host, guest, count):
+def prepare_prefix(host, guest, count, input_delay=0):
     if not 1 <= count <= MAX_PREFIX:
         raise ValueError(f"--prefix must be between 1 and {MAX_PREFIX}")
     match = verify["match_id"](host, "host")
@@ -121,14 +121,18 @@ def prepare_prefix(host, guest, count):
     inputs = [w["inputs"] for w in source[0][1]]
     if any(type(mask) is not int for pair in inputs for mask in pair):
         raise ValueError("Invalid finalized input mask")
-    # The local runner uses delay zero: feed the finalized masks, including
-    # any leading neutrals, rather than reapplying the source's input delay.
+    # Keep the tape identical across runs. Native playback submits pair i+D
+    # at poll i; GGRS must be able to supply the missing leading neutrals.
+    if input_delay not in (0, 1) or any(pair != [0, 0] for pair in inputs[:input_delay]):
+        raise ValueError('Requested input delay cannot reproduce the opening inputs')
+    if input_delay and count + 120 + 18 >= 36000:
+        raise ValueError('Delayed prefix and drain would reach the round watchdog')
     tape = [dict(seed=seed, inputs=inputs, victory=[])]
     print(f"Verified first-round prefix: {count} finalized updates", flush=True)
     return picks, tape, [(start, worlds) for start, worlds, _, _ in source]
 
 
-def compare_prefix(archive, source):
+def compare_prefix(archive, source, input_delay=0):
     check_world = runpy.run_path(str(Path(__file__).with_name("compare-recording.py")))["check_world"]
     for seat, (role, (expected, original)) in enumerate(zip(ROLES, source)):
         start, worlds, _, finish = first_round(archive, seat)
@@ -136,7 +140,8 @@ def compare_prefix(archive, source):
             if expected.get(key) != start.get(key):
                 raise ValueError(f"{role} round 1 differs at setup in {key}")
         count = len(original)
-        if start.get("round", 1) != 1 or start["delay"] != 0 or start["ticks"] != count + 120:
+        if (start.get("round", 1) != 1 or start["delay"] != input_delay
+                or start["ticks"] != count + 120 - input_delay):
             raise ValueError(f"{role} did not start with the requested prefix tape")
         check_world(expected["initial"], start["initial"], f"{role} round 1 initial")
         available = finalized_count(worlds, finish)
@@ -165,7 +170,14 @@ def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
     print(f"Modified round 1 P2 movement: {direction} on indices [{start}, {stop}), {focus}")
 
 
-def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latency=False):
+def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latency=False,
+               latency_ms=None, input_delay=0):
+    if (latency_ms is not None or input_delay) and not profile:
+        raise ValueError('Replay timing override requires --profile')
+    if latency_ms is not None and (no_added_latency or not 0 <= latency_ms <= 75):
+        raise ValueError('Invalid or conflicting latency override')
+    if input_delay not in (0, 1):
+        raise ValueError('Invalid replay input delay')
     if no_added_latency and not profile:
         raise ValueError("--no-added-latency requires --profile")
     if profile and uncapped:
@@ -174,11 +186,16 @@ def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latenc
            if not (isolated and k.upper().startswith("PRISMARINE_"))
            and k.upper() not in ("PRISMARINE_LOADING_TEST", "PRISMARINE_REPLAY_UNCAPPED",
                                  "PRISMARINE_POST_MATCH", "PRISMARINE_REPLAY_PROFILE",
-                                 "PRISMARINE_REPLAY_NO_LATENCY")}
+                                 "PRISMARINE_REPLAY_NO_LATENCY", "PRISMARINE_REPLAY_LATENCY_MS",
+                                 "PRISMARINE_REPLAY_DELAY")}
     if uncapped:
         env["PRISMARINE_REPLAY_UNCAPPED"] = "1"
     if profile:
         env["PRISMARINE_REPLAY_PROFILE"] = "1"
+    if latency_ms is not None:
+        env['PRISMARINE_REPLAY_LATENCY_MS'] = str(latency_ms)
+    if input_delay:
+        env['PRISMARINE_REPLAY_DELAY'] = str(input_delay)
     if no_added_latency:
         env["PRISMARINE_REPLAY_NO_LATENCY"] = "1"
     return env
@@ -237,8 +254,11 @@ def post_match_report(archive):
 
 
 def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None,
-        profile=False, no_added_latency=False, prefix_source=None):
-    env = replay_env(uncapped=uncapped, profile=profile, no_added_latency=no_added_latency)
+        profile=False, no_added_latency=False, prefix_source=None, latency_ms=None, input_delay=0):
+    if input_delay and prefix_source is None:
+        raise ValueError('--input-delay requires --prefix')
+    env = replay_env(uncapped=uncapped, profile=profile, no_added_latency=no_added_latency,
+                     latency_ms=latency_ms, input_delay=input_delay)
     target = build(game, env=replay_env())
     out = Path(tempfile.mkdtemp(dir=target, prefix="trial-replay-"))
     print(f"Local replay directory {out}", flush=True)
@@ -264,7 +284,7 @@ def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None
     else:
         verify["verify"](archive, archive, None, True)
     if prefix_source is not None:
-        compare_prefix(archive, prefix_source)
+        compare_prefix(archive, prefix_source, input_delay)
     if profile:
         profiler = runpy.run_path(str(Path(__file__).with_name('profile-trial.py')))
         profiler['report'](archive, expected_rounds=len(tape))
@@ -278,8 +298,12 @@ def main(argv=None):
     parser.add_argument("--prefix", type=int, metavar="N",
                         help="replay exactly N verified finalized updates from round 1 (plus native neutral tail)")
     parser.add_argument("--profile", action="store_true", help="report capped replay timings")
-    parser.add_argument("--no-added-latency", action="store_true",
-                        help="profile local WebRTC without the extra 75 ms each way")
+    latency = parser.add_mutually_exclusive_group()
+    latency.add_argument('--no-added-latency', action='store_true', help='same as --latency-ms 0')
+    latency.add_argument('--latency-ms', type=int, choices=range(76), metavar='MS',
+                         help='profile with 0–75 ms added each way to input packets (default 75)')
+    parser.add_argument('--input-delay', type=int, choices=(0, 1), default=0,
+                        help='GGRS delay for a profiled prefix (1 requires neutral opening inputs)')
     parser.add_argument("--uncapped", action="store_true", help="uncapped replay (correctness-only)")
     parser.add_argument('--post-match', choices=('neutral', 'confirm', 'dialogue'),
                         help='observe results with neutral input, one P1 tap or winner dialogue taps and a P1 cursor test')
@@ -298,6 +322,10 @@ def main(argv=None):
         parser.error("--prefix cannot be combined with P2 movement, --loading-test or --post-match")
     if args.post_match and not args.game:
         parser.error('--post-match requires --game')
+    if args.input_delay and (not args.profile or args.prefix is None):
+        parser.error('--input-delay 1 requires --profile and --prefix')
+    if args.latency_ms is not None and not args.profile:
+        parser.error('--latency-ms requires --profile')
     if args.no_added_latency and not args.profile:
         parser.error("--no-added-latency requires --profile")
     if args.profile and args.uncapped:
@@ -319,7 +347,7 @@ def main(argv=None):
         if args.prefix is None:
             picks, tape = prepare(args.host, args.guest)
         else:
-            picks, tape, prefix_source = prepare_prefix(args.host, args.guest, args.prefix)
+            picks, tape, prefix_source = prepare_prefix(args.host, args.guest, args.prefix, args.input_delay)
         if args.p2_right:
             hold_p2_direction(tape, *args.p2_right, "right", unfocus=args.p2_unfocus)
         if args.p2_down:
@@ -332,7 +360,7 @@ def main(argv=None):
                 parser.error("--loading-test needs a recording with a rematch")
             run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped,
                 post_match=args.post_match, profile=args.profile, no_added_latency=args.no_added_latency,
-                prefix_source=prefix_source)
+                prefix_source=prefix_source, latency_ms=args.latency_ms, input_delay=args.input_delay)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 

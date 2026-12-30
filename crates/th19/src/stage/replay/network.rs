@@ -148,7 +148,8 @@ pub(crate) fn selection_settings(mut settings: Settings) -> Settings {
 
 #[cfg(feature = "trial-replay")]
 fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
-    if settings.human || settings.bridge.is_none() || settings.delay != Some(0) {
+    let delayed = settings.delay == Some(1) && settings.script.ticks() == ROUND_LIMIT;
+    if settings.human || settings.bridge.is_none() || !(settings.delay == Some(0) || delayed) {
         return None;
     }
     if let Some(recording) = current_recording() {
@@ -170,6 +171,16 @@ fn archived_round(settings: Settings, round: u8) -> Option<&'static Recording> {
             .unwrap_or_else(|| end(Err("invalid local trial recording")));
         if !valid_rounds(&rounds) {
             end(Err("invalid local trial rounds"));
+        }
+        if delayed
+            && (std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() != Ok("1")
+                || rounds.len() != 1
+                || rounds[0].inputs[0] != [0, 0]
+                || !rounds[0].victory.is_empty())
+        {
+            end(Err(
+                "delayed replay requires one neutral-start profile prefix",
+            ));
         }
         rounds
     });
@@ -1114,8 +1125,10 @@ impl Run {
         let archived = archived_round(settings, self.score.round()).map(|t| t.inputs.as_slice());
         #[cfg(not(feature = "trial-replay"))]
         let archived: Option<&[[u8; 2]]> = None;
-        // Allow two seconds of neutral play past an interrupted recording.
-        let limit = archived.map_or(script.ticks(), |inputs| inputs.len() + 120);
+        // The tape contains applied pairs, not submissions. GGRS supplies the
+        // initial neutral(s); keep 120 neutral updates and the drain identical.
+        let applied_limit = archived.map_or(script.ticks(), |inputs| inputs.len() + 120);
+        let limit = applied_limit - archived.map_or(0, |_| usize::from(settings.delay.unwrap()));
         if self.network.is_none() {
             LOADING_TRIAL.set(false);
             #[cfg(feature = "trial-replay")]
@@ -1246,7 +1259,7 @@ impl Run {
         {
             return Err("round watchdog expired without a confirmed result");
         }
-        if session.ticks >= limit + TAIL {
+        if session.ticks >= applied_limit + TAIL {
             let mut tail = Vec::new();
             let (stats, final_counts, matched) = match &mut session.driver {
                 Driver::Local(pair) => (pair.stats(), None, 0),
@@ -1324,7 +1337,7 @@ impl Run {
         // corrected history and never poll the device or rerun a bot.
         let submitted = if let Some(tape) = archived {
             Some(
-                tape.get(session.ticks)
+                tape.get(session.ticks + session.delay)
                     .map_or(0, |pair| u32::from(pair[seat])),
             )
         } else if let Script::Live(limit) = script {

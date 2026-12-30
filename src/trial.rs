@@ -466,7 +466,6 @@ impl Trial {
     ) -> Result<(usize, Option<u8>, usize)> {
         let playback = !self.human
             && self.ticks == ROUND_LIMIT
-            && self.delay == 0
             && std::env::var_os("PRISMARINE_TRIAL_REPLAY").is_some();
         let Request::Seed(seed) = read(stream).await? else {
             return Err("Missing round seed".into());
@@ -486,14 +485,25 @@ impl Trial {
         send(stream, &seed).await?;
         status("Seed agreed. Focus TH19. Held controls start on GO.".into());
         let seat = if host { Seat::Host } else { Seat::Guest };
-        let mut simulate = !self.human || self.ticks == TEST_TICKS;
-        if playback && std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1") {
-            simulate = std::env::var("PRISMARINE_REPLAY_NO_LATENCY").as_deref() != Ok("1");
-            status(format!(
-                "Replay profile: {} ms added each way",
-                if simulate { 75 } else { 0 }
-            ));
-        }
+        let latency_ms =
+            if playback && std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1") {
+                let ms = if std::env::var("PRISMARINE_REPLAY_NO_LATENCY").as_deref() == Ok("1") {
+                    0
+                } else if let Ok(raw) = std::env::var("PRISMARINE_REPLAY_LATENCY_MS") {
+                    raw.parse::<u64>()
+                        .ok()
+                        .filter(|&n| n <= 75)
+                        .ok_or("Invalid replay latency")?
+                } else {
+                    75
+                };
+                status(format!("Replay profile: {ms} ms added each way"));
+                ms
+            } else if !self.human || self.ticks == TEST_TICKS {
+                75
+            } else {
+                0
+            };
         let mut session = Rollback::start(
             Timeline::default(),
             seat,
@@ -502,7 +512,7 @@ impl Trial {
             InputSocket {
                 socket,
                 tag,
-                simulate,
+                latency: Duration::from_millis(latency_ms),
                 pending: VecDeque::new(),
             },
         )?;
@@ -793,12 +803,12 @@ impl RoundTag {
     }
 }
 
-// The two-game smoke test uses real WebRTC, with 75 ms of additional
+// The two-game smoke test uses real WebRTC, by default with 75 ms of additional
 // one-way latency on input packets only. Player sessions have no added delay.
 struct InputSocket {
     socket: Arc<Mutex<crate::rooms::RoomSocket>>,
     tag: RoundTag,
-    simulate: bool,
+    latency: Duration,
     pending: VecDeque<(Instant, (usize, ggrs::Message))>,
 }
 impl ggrs::NonBlockingSocket<usize> for InputSocket {
@@ -814,11 +824,11 @@ impl ggrs::NonBlockingSocket<usize> for InputSocket {
             .lock()
             .unwrap()
             .receive_tagged(self.tag.as_bytes());
-        if !self.simulate {
+        if self.latency.is_zero() {
             return messages;
         }
         let now = Instant::now();
-        let due = now + Duration::from_millis(75);
+        let due = now + self.latency;
         self.pending.extend(messages.into_iter().map(|p| (due, p)));
         let mut ready = Vec::new();
         while self.pending.front().is_some_and(|(at, _)| *at <= now) {

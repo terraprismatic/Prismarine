@@ -682,6 +682,13 @@ impl Session {
         };
         let delay = match &mode {
             Mode::Host(d) => *d,
+            Mode::Local { full: true }
+                if env::var_os("PRISMARINE_TRIAL_REPLAY").is_some()
+                    && env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1")
+                    && env::var("PRISMARINE_REPLAY_DELAY").as_deref() == Ok("1") =>
+            {
+                Some(1)
+            }
             Mode::Local { full } => Some(u8::from(!full)),
             _ => None,
         };

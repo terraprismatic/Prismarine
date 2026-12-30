@@ -103,6 +103,37 @@ class PrefixReplay(unittest.TestCase):
             with self.subTest(n=n), self.assertRaises(ValueError):
                 replay['prepare_prefix'](*self.source(self.rows(0, finish=2), self.rows(1)), n)
 
+    def test_delayed_profile_keeps_tape_and_checks_delay_and_submission_cutoff(self):
+        paths = self.source()
+        _, control, source = replay['prepare_prefix'](*paths, 3)
+        _, delayed, _ = replay['prepare_prefix'](*paths, 3, input_delay=1)
+        self.assertEqual(delayed, control)
+        for delay, ticks in ((0, 123), (1, 123), (1, 122)):
+            archive = self.output(*(self.rows(i, delay=delay, ticks=ticks) for i in range(2)))
+            if delay == 1 and ticks == 122:
+                replay['compare_prefix'](archive, source, 1)
+            else:
+                with self.assertRaisesRegex(ValueError, 'requested prefix tape'):
+                    replay['compare_prefix'](archive, source, 1)
+        self.masks = [[1, 0], [7, 9], [2, 4]]
+        paths = self.source(*(self.rows(i, delay=0) for i in range(2)))
+        with self.assertRaisesRegex(ValueError, 'opening inputs'):
+            replay['prepare_prefix'](*paths, 3, input_delay=1)
+
+    def test_profile_timing_options_are_scoped_and_not_inherited(self):
+        options = dict(PRISMARINE_REPLAY_DELAY='1', PRISMARINE_REPLAY_LATENCY_MS='25')
+        with patch.dict(replay['os'].environ, options, clear=True):
+            self.assertEqual(replay['replay_env'](), {})
+            self.assertEqual(replay['replay_env'](profile=True, latency_ms=25, input_delay=1),
+                             dict(options, PRISMARINE_REPLAY_PROFILE='1'))
+        for flags in (['--input-delay', '1'], ['--latency-ms', '25'],
+                      ['--profile', '--game', '.', '--input-delay', '1'],
+                      ['--profile', '--game', '.', '--latency-ms', '76'],
+                      ['--profile', '--game', '.', '--latency-ms', '0', '--no-added-latency']):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ex:
+                replay['main'](['missing-host', 'missing-guest', *flags])
+            self.assertEqual(ex.exception.code, 2)
+
     def test_interrupted_source_only_checks_requested_prefix(self):
         guest = list(self.rows(1))
         guest[4]['worlds'][0]['hash'] = 'different'
