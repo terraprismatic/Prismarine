@@ -49,6 +49,21 @@ def seed_profile(source, temp_appdata, width):
             shutil.copyfile(source / name, dest / name)
 
 
+def open_log(path, flags):
+    # A final poll can overlap the launcher's post-exit archive and removal.
+    # Python's normal Windows open omits FILE_SHARE_DELETE, leaving staging behind.
+    import _winapi
+    import msvcrt
+    share = 1 | 2 | 4  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    handle = _winapi.CreateFile(path, _winapi.GENERIC_READ, share, 0,
+                                _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
 class LogTail:
     def __init__(self, path):
         self.path = path
@@ -56,7 +71,7 @@ class LogTail:
 
     def read(self):
         try:
-            log = self.path.open('rb')
+            log = open(self.path, 'rb', opener=open_log if os.name == 'nt' else None)
         except FileNotFoundError:
             return []
         rows = []
@@ -229,7 +244,7 @@ def monitor(args, api, launcher, job_name):
     try:
         while True:
             status = launcher.poll()
-            rows = tail.read()
+            rows = [] if completed else tail.read()
             now = time.monotonic()
             for row in rows:
                 event = row.get('event')
