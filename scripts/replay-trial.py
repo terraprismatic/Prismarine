@@ -9,6 +9,10 @@ import subprocess
 import tempfile
 
 verify = runpy.run_path(str(Path(__file__).with_name("verify-versus.py")))
+ROLES = ("host", "guest")
+# The local --match-test launcher only accepts the stock private-trial rules.
+TRIAL_RULES = dict(difficulty=3, minutes=5, wins=2, cards=3, lives=[2, 2], barriers=[1, 1])
+MAX_PREFIX = 36018
 
 
 def prepare(host, guest):
@@ -54,6 +58,96 @@ def prepare(host, guest):
         print(f"Round {number}   {len(inputs)-extra} recorded updates   {extra} recovered submissions")
         tape.append(dict(seed=a["seed"], inputs=inputs, victory=victory))
     return picks, tape
+
+
+def first_round(path, seat):
+    rounds = verify["rounds"](path, seat, allow_interrupted=True)
+    try:
+        result = next(rounds, None)
+    finally:
+        rounds.close()
+    if result is None:
+        raise ValueError(f"Missing first-round setup in {path}")
+    return result
+
+
+def finalized_count(worlds, finish):
+    return min(len(worlds), finish["matched"]) if finish else len(worlds)
+
+
+def prepare_prefix(host, guest, count):
+    if not 1 <= count <= MAX_PREFIX:
+        raise ValueError(f"--prefix must be between 1 and {MAX_PREFIX}")
+    match = verify["match_id"](host, "host")
+    if not match or match != verify["match_id"](guest, "guest"):
+        raise ValueError("Choose host and guest archives from the same match")
+    print(f"Source match {match} (stop messages describe the recording)", flush=True)
+    rounds = [first_round(path, seat) for seat, path in enumerate((host, guest))]
+    available = min(finalized_count(worlds, end) for _, worlds, _, end in rounds)
+    if count > available:
+        raise ValueError(f"Requested {count} updates, but only {available} shared finalized updates are available")
+
+    start = rounds[0][0]
+    seed, picks = start["seed"], start["picks"]
+    if (not isinstance(seed, list) or len(seed) != 4
+            or any(type(v) is not int or not 0 <= v < 2**32 for v in seed)
+            or not all(0 < seed[i] < 0x7fffffff for i in (0, 2))):
+        raise ValueError("Invalid native seed")
+    if (not isinstance(picks, list) or len(picks) != 2
+            or any(not isinstance(p, dict) or type(p.get(k)) is not int or not 0 <= p[k] < limit
+                   for p in picks for k, limit in (("character", 19), ("card", 39)))):
+        raise ValueError("Invalid source pick IDs")
+
+    source = []
+    for start, worlds, submitted, _ in rounds:
+        if start["frame"] != 90 or start.get("round", 1) != 1 or start["score"] != [0, 0]:
+            raise ValueError("Expected round 1 at frame 90 with a 0-0 score")
+        if start["rules"] != TRIAL_RULES:
+            raise ValueError("Prefix replay requires the stock private-trial rules")
+        if type(start["delay"]) is not int or start["delay"] < 0:
+            raise ValueError("Invalid source delay")
+        source.append((start, worlds[:count], submitted, None))
+
+    # Compact logs can include optional combat detail in only one seat's
+    # final batch. The hash already covers it; compare the rest as usual.
+    for i, (left, right) in enumerate(zip(source[0][1], source[1][1])):
+        if left.get("hash") and right.get("hash") and ("combat" in left) != ("combat" in right):
+            side = 0 if "combat" in left else 1
+            source[side][1][i] = {k: v for k, v in source[side][1][i].items() if k != "combat"}
+    _, _, differences = verify["verify_round"](*source, [0, 0])
+    if differences:
+        raise ValueError(f"Source disagrees within the requested {count}-update prefix")
+
+    inputs = [w["inputs"] for w in source[0][1]]
+    if any(type(mask) is not int for pair in inputs for mask in pair):
+        raise ValueError("Invalid finalized input mask")
+    # The local runner uses delay zero: feed the finalized masks, including
+    # any leading neutrals, rather than reapplying the source's input delay.
+    tape = [dict(seed=seed, inputs=inputs, victory=[])]
+    print(f"Verified first-round prefix: {count} finalized updates", flush=True)
+    return picks, tape, [(start, worlds) for start, worlds, _, _ in source]
+
+
+def compare_prefix(archive, source):
+    check_world = runpy.run_path(str(Path(__file__).with_name("compare-recording.py")))["check_world"]
+    for seat, (role, (expected, original)) in enumerate(zip(ROLES, source)):
+        start, worlds, _, finish = first_round(archive, seat)
+        for key in ("picks", "rules", "seed", "equipped_cards", "score", "frame", "enemy_ids"):
+            if expected.get(key) != start.get(key):
+                raise ValueError(f"{role} round 1 differs at setup in {key}")
+        count = len(original)
+        if start.get("round", 1) != 1 or start["delay"] != 0 or start["ticks"] != count + 120:
+            raise ValueError(f"{role} did not start with the requested prefix tape")
+        check_world(expected["initial"], start["initial"], f"{role} round 1 initial")
+        available = finalized_count(worlds, finish)
+        if available < count:
+            raise ValueError(f"{role} finalized only {available} of {count} requested updates")
+        for i, (before, after) in enumerate(zip(original, worlds), 1):
+            label = f"{role} round 1 update {i} (frame {before['frame']})"
+            if (before["frame"], before["inputs"]) != (after["frame"], after["inputs"]):
+                raise ValueError(f"{label} frame or inputs differ")
+            check_world(before, after, label)
+        print(f"{role}: {count} finalized inputs and world hashes match the source")
 
 
 def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
@@ -143,7 +237,7 @@ def post_match_report(archive):
 
 
 def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None,
-        profile=False, no_added_latency=False):
+        profile=False, no_added_latency=False, prefix_source=None):
     env = replay_env(uncapped=uncapped, profile=profile, no_added_latency=no_added_latency)
     target = build(game, env=replay_env())
     out = Path(tempfile.mkdtemp(dir=target, prefix="trial-replay-"))
@@ -169,16 +263,20 @@ def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None
         print('Verified uncapped replay:', [r['matching_prefix'] for r in info['rounds']])
     else:
         verify["verify"](archive, archive, None, True)
-        if profile:
-            profiler = runpy.run_path(str(Path(__file__).with_name('profile-trial.py')))
-            profiler['report'](archive, expected_rounds=len(tape))
+    if prefix_source is not None:
+        compare_prefix(archive, prefix_source)
+    if profile:
+        profiler = runpy.run_path(str(Path(__file__).with_name('profile-trial.py')))
+        profiler['report'](archive, expected_rounds=len(tape))
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path)
     parser.add_argument("guest", type=Path)
     parser.add_argument("--game", type=Path, help="build and launch against this standalone folder")
+    parser.add_argument("--prefix", type=int, metavar="N",
+                        help="replay exactly N verified finalized updates from round 1 (plus native neutral tail)")
     parser.add_argument("--profile", action="store_true", help="report capped replay timings")
     parser.add_argument("--no-added-latency", action="store_true",
                         help="profile local WebRTC without the extra 75 ms each way")
@@ -194,7 +292,10 @@ if __name__ == "__main__":
                         help="release focus during --p2-right (can change the shot pattern)")
     experiment.add_argument("--loading-test", choices=("control", "private", "recorded-prefix", "playable"),
                             help="playable uses private loading RNG without skew; other modes skew rematch loading")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.prefix is not None and any((args.p2_right, args.p2_down, args.p2_unfocus,
+                                        args.loading_test, args.post_match)):
+        parser.error("--prefix cannot be combined with P2 movement, --loading-test or --post-match")
     if args.post_match and not args.game:
         parser.error('--post-match requires --game')
     if args.no_added_latency and not args.profile:
@@ -214,7 +315,11 @@ if __name__ == "__main__":
     if args.p2_unfocus and not args.p2_right:
         parser.error("--p2-unfocus requires --p2-right")
     try:
-        picks, tape = prepare(args.host, args.guest)
+        prefix_source = None
+        if args.prefix is None:
+            picks, tape = prepare(args.host, args.guest)
+        else:
+            picks, tape, prefix_source = prepare_prefix(args.host, args.guest, args.prefix)
         if args.p2_right:
             hold_p2_direction(tape, *args.p2_right, "right", unfocus=args.p2_unfocus)
         if args.p2_down:
@@ -226,6 +331,11 @@ if __name__ == "__main__":
             if args.loading_test and len(tape) < 2:
                 parser.error("--loading-test needs a recording with a rematch")
             run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped,
-                post_match=args.post_match, profile=args.profile, no_added_latency=args.no_added_latency)
+                post_match=args.post_match, profile=args.profile, no_added_latency=args.no_added_latency,
+                prefix_source=prefix_source)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()
