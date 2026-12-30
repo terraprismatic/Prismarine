@@ -73,10 +73,18 @@ class PacingLab(unittest.TestCase):
         self.assertEqual((report['match_id'], report['build'], report['realtime']), (KEY, 'example', False))
         self.assertEqual(self.request['rounds'], [{'round': 1, 'inputs': [[1, 2]]}])
         self.assertEqual(self.request['delays'], [0, 1, 2])
+        self.assertEqual(self.request['correction_cost'], 'baseline')
+        self.assertEqual(report['correction_cost'], 'baseline')
         self.assertEqual(self.request['scenarios'], ['equal', 'slow-host', 'slow-guest', 'burst', 'asymmetric', 'reverse'])
         self.assertEqual(self.request['policies'], ['free', 'budget', 'trim'])
         self.assertEqual(len(report['results']), 54)
         self.run_mock.assert_called_once()
+
+    def test_dense_correction_cost_is_forwarded_and_reported(self):
+        report = json.loads(self.invoke('--correction-cost', 'dense', '--json'))
+        self.assertEqual(self.request['correction_cost'], 'dense')
+        self.assertEqual(report['correction_cost'], 'dense')
+        self.assertIn('Correction cost: dense', self.invoke('--correction-cost', 'dense'))
 
     def test_multiround_prefix_and_selection(self):
         traces = [{'inputs': [[1, 2], [3, 4]]}, {'inputs': [[5, 6], [7, 8]]}]

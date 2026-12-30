@@ -180,6 +180,9 @@ and `slow-guest` raise one seat to 17.5 ms; `burst` raises every 120th host
 update to 78 ms. `asymmetric` changes host→guest / guest→host transit to
 40/10 ms and `reverse` to 10/40 ms. A correction costs an extra 1 ms plus
 2.5 ms per replayed tick. These are assumptions, not native measurements.
+`--correction-cost dense` replaces only the correction term with 4.5 ms
+plus 4.1 ms per replayed tick, rounded from R2 restore + verify and update
++ recapture in `7f51a4e4ad48d194`. The default is `baseline`.
 The next poll follows the longer of work and one 60 Hz frame, subject to
 pacing deadlines. Prediction waits retry every millisecond.
 
@@ -190,6 +193,30 @@ counts include late corrections to delayed source inputs, not synthetic
 padding. Modeled Hz, wait and pacing times cover submission, not drain.
 `--json` also reports mean unconfirmed updates, verification counts, waits
 and, in real time, recommendations `[seen, accepted]`.
+
+### Continuous trial timing comparison
+
+All nine `08400fd4-arena` matches used delay zero. Across sessions
+`155eac2013d2c5f2`, `2fd601ccd6e7a3bd` and `95a9825edf29212c` the host
+replayed 66,366 ticks vs 6,357 on the guest (includes two interrupted
+matches). Swapping masks on the observed confirmation schedules reproduced
+the same higher-work seat in every match, with zero original-model misses.
+This is not a universal host bias; see the earlier `5fa9ddd0-arena` pairs.
+
+Both fixtures below passed 72 virtual cases each (`--correction-cost dense
+--policies free trim`, all rounds). Shown: host/guest replay ticks summed
+across rounds, `free`, delay 0. These are input checks, not native hashes.
+
+| Match | Internet | Equal | Slow guest | Reverse transit |
+|---|---:|---:|---:|---:|
+| Mamizou/Zanmu `5c62660c7cff9ba9` | 7066/903 | 4397/4012 | 7616/1177 | 4429/4035 |
+| Reimu/Marisa `06d91479b66a00d8` | 9598/1866 | 5902/5789 | 10114/1524 | 5925/5802 |
+
+A slower guest alone can produce similar skew in this model. That does not
+identify its cause online. In Mamizou/Zanmu R1 updates 7261–7320 the host
+replayed 117 ticks, paced 63 ms and waited 93 ms; the guest logged zero
+for all three at 33.4 Hz. Compare reversed seats with forward timing and
+real-time `current` before changing live delay or pacing.
 
 ### Recorded controls
 

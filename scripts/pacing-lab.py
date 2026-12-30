@@ -74,7 +74,7 @@ def validate(rows, request):
 def print_table(report):
     print(f"Match {report['match_id']}  |  build {report['build'] or 'unknown'}"
           f"  |  {'realtime' if report['realtime'] else 'simulated'}")
-    print('Model Hz is not actual performance. Positive mean lead = host ahead.')
+    print(f"Correction cost: {report['correction_cost']}. Model Hz is not actual performance. Positive mean lead = host ahead.")
     print('Host / guest metrics: corrections, replayed, peak depth, wait ms, pace ms.')
     print('Rnd Scenario    Policy  Delay Frames Model Hz Mean lead Peak lead  Host / Guest')
     for row in report['results']:
@@ -92,6 +92,8 @@ def main(argv=None):
     parser.add_argument('--limit', type=positive, help='Use at most this many source inputs per round')
     parser.add_argument('--delays', type=int, choices=range(10), nargs='+', default=[0, 1, 2])
     parser.add_argument('--scenarios', choices=SCENARIOS, nargs='+', default=list(SCENARIOS))
+    parser.add_argument('--correction-cost', choices=('baseline', 'dense'), default='baseline',
+                        help='Extra ms per correction: baseline 1 + 2.5/depth tick; dense 4.5 + 4.1/depth tick')
     parser.add_argument('--policies', choices=('free', 'current', 'budget', 'trim'), nargs='+',
                         help='Virtual: free, budget, trim. Realtime: current (GGRS), budget, trim. '
                              'Defaults to all policies for the selected mode.')
@@ -119,7 +121,7 @@ def main(argv=None):
             raise ValueError('Selected rounds must have verified source inputs')
         request = dict(rounds=rounds, delays=list(dict.fromkeys(args.delays)),
                        scenarios=list(dict.fromkeys(args.scenarios)), policies=list(dict.fromkeys(policies)),
-                       realtime=args.realtime)
+                       realtime=args.realtime, correction_cost=args.correction_cost)
         process = subprocess.run(COMMAND, cwd=SCRIPTS.parent, input=json.dumps(request),
                                  capture_output=True, text=True, encoding='utf8')
         if process.returncode:
@@ -127,7 +129,8 @@ def main(argv=None):
             raise ValueError(f'pacing_lab exited with status {process.returncode}' + (f': {detail}' if detail else ''))
         rows = json.loads(process.stdout)
         validate(rows, request)
-        report = dict(match_id=key, build=build, realtime=args.realtime, results=rows)
+        report = dict(match_id=key, build=build, realtime=args.realtime,
+                      correction_cost=args.correction_cost, results=rows)
         if args.json:
             print(json.dumps(report))
         else:

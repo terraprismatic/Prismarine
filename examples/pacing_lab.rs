@@ -35,18 +35,36 @@ impl Scenario {
         }
     }
 
-    fn work(self, seat: usize, frame: usize, depth: u8) -> u64 {
+    fn work(self, seat: usize, frame: usize, depth: u8, cost: CorrectionCost) -> u64 {
         let normal = match (self, seat) {
             (Self::SlowHost, 0) | (Self::SlowGuest, 1) => 17_500,
             (Self::Burst, 0) if (frame + 1).is_multiple_of(120) => 78_000,
             _ => 8_000,
         };
-        normal
-            + if depth == 0 {
-                0
-            } else {
-                1_000 + 2_500 * u64::from(depth)
-            }
+        normal + cost.micros(depth)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CorrectionCost {
+    #[default]
+    Baseline,
+    Dense,
+}
+
+impl CorrectionCost {
+    fn micros(self, depth: u8) -> u64 {
+        if depth == 0 {
+            return 0;
+        }
+        // Dense: rounded restore + verify and update + recapture from
+        // Mamizou/Zanmu replay 7f51a4e4ad48d194, round 2.
+        let (fixed, per_tick) = match self {
+            Self::Baseline => (1_000, 2_500),
+            Self::Dense => (4_500, 4_100),
+        };
+        fixed + per_tick * u64::from(depth)
     }
 }
 
@@ -71,6 +89,8 @@ struct Request {
     scenarios: Vec<Scenario>,
     delays: Vec<u8>,
     policies: Vec<Policy>,
+    #[serde(default)]
+    correction_cost: CorrectionCost,
     realtime: bool,
 }
 
@@ -187,7 +207,14 @@ struct Row {
     peers: [Metrics; 2],
 }
 
-fn run(tape: &Tape, scenario: Scenario, policy: Policy, delay: u8, realtime: bool) -> Result<Row> {
+fn run(
+    tape: &Tape,
+    scenario: Scenario,
+    policy: Policy,
+    delay: u8,
+    realtime: bool,
+    cost: CorrectionCost,
+) -> Result<Row> {
     let frames = tape.inputs.len();
     if !(1..=ROUND_LIMIT).contains(&frames) || (realtime && frames > 1200) {
         return Err("invalid recording length".into());
@@ -313,7 +340,7 @@ fn run(tape: &Tape, scenario: Scenario, policy: Policy, delay: u8, realtime: boo
             peer.metrics.replayed += width;
             peer.metrics.peak_depth = peer.metrics.peak_depth.max(width as u8);
         }
-        peer.next = now + FRAME.max(scenario.work(i, n, depth));
+        peer.next = now + FRAME.max(scenario.work(i, n, depth, cost));
         if n < frames {
             peer.sample(pad);
             peer.metrics.waits += usize::from(wait != 0);
@@ -355,7 +382,15 @@ fn main() -> Result<()> {
             for &delay in &request.delays {
                 for &policy in &request.policies {
                     rows.push(
-                        run(tape, scenario, policy, delay, request.realtime).map_err(|e| {
+                        run(
+                            tape,
+                            scenario,
+                            policy,
+                            delay,
+                            request.realtime,
+                            request.correction_cost,
+                        )
+                        .map_err(|e| {
                             format!(
                                 "round {} {scenario:?} {policy:?} delay {delay}: {e}",
                                 tape.round
@@ -374,6 +409,27 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dense_cost_charges_restore_once_and_only_on_rewind() {
+        for (depth, extra) in [(0, 0), (1, 8_600), (8, 37_300)] {
+            assert_eq!(
+                Scenario::SlowGuest.work(1, 0, depth, CorrectionCost::Dense),
+                17_500 + extra
+            );
+        }
+        assert_eq!(CorrectionCost::default().micros(8), 21_000);
+        let row = run(
+            &tape(600),
+            Scenario::SlowGuest,
+            Policy::Free,
+            0,
+            false,
+            CorrectionCost::Dense,
+        )
+        .unwrap();
+        assert!(row.peers.iter().all(|p| p.verified == 600));
+    }
+
     fn tape(n: usize) -> Tape {
         Tape {
             round: 1,
@@ -388,7 +444,15 @@ mod tests {
             inputs: vec![[1, 1]; 90],
         };
         for delay in 0..=9 {
-            let row = run(&inputs, Scenario::Equal, Policy::Trim, delay, false).unwrap();
+            let row = run(
+                &inputs,
+                Scenario::Equal,
+                Policy::Trim,
+                delay,
+                false,
+                CorrectionCost::Baseline,
+            )
+            .unwrap();
             assert_eq!(row.peak_lead, 0);
             assert_eq!(row.mean_lead, 0.);
             assert_eq!(row.peers[0], row.peers[1]);
@@ -402,22 +466,54 @@ mod tests {
     fn drain_keeps_the_last_change_but_excludes_padding() {
         let mut inputs = tape(4);
         inputs.inputs[3] = [255, 1];
-        let row = run(&inputs, Scenario::Asymmetric, Policy::Free, 0, false).unwrap();
+        let row = run(
+            &inputs,
+            Scenario::Asymmetric,
+            Policy::Free,
+            0,
+            false,
+            CorrectionCost::Baseline,
+        )
+        .unwrap();
         for p in row.peers {
             assert_eq!((p.verified, p.replayed, p.corrections), (4, 1, 1));
         }
-        let row = run(&inputs, Scenario::Reverse, Policy::Free, 9, false).unwrap();
+        let row = run(
+            &inputs,
+            Scenario::Reverse,
+            Policy::Free,
+            9,
+            false,
+            CorrectionCost::Baseline,
+        )
+        .unwrap();
         assert!(row.peers.iter().all(|p| p.verified == 4 && p.replayed == 0));
     }
 
     #[test]
     fn swapping_clocks_and_masks_inverts_the_lead() {
         let mut inputs = tape(700);
-        let a = run(&inputs, Scenario::SlowHost, Policy::Free, 0, false).unwrap();
+        let a = run(
+            &inputs,
+            Scenario::SlowHost,
+            Policy::Free,
+            0,
+            false,
+            CorrectionCost::Baseline,
+        )
+        .unwrap();
         for pair in &mut inputs.inputs {
             pair.swap(0, 1);
         }
-        let b = run(&inputs, Scenario::SlowGuest, Policy::Free, 0, false).unwrap();
+        let b = run(
+            &inputs,
+            Scenario::SlowGuest,
+            Policy::Free,
+            0,
+            false,
+            CorrectionCost::Baseline,
+        )
+        .unwrap();
         assert!(a.mean_lead < 0.);
         assert_eq!(a.mean_lead, -b.mean_lead);
         assert_eq!(a.peers[0], b.peers[1]);
@@ -429,7 +525,15 @@ mod tests {
         let inputs = tape(480);
         for scenario in [Scenario::Burst, Scenario::SlowGuest, Scenario::Reverse] {
             for policy in [Policy::Free, Policy::Budget, Policy::Trim] {
-                let row = run(&inputs, scenario, policy, 1, false).unwrap();
+                let row = run(
+                    &inputs,
+                    scenario,
+                    policy,
+                    1,
+                    false,
+                    CorrectionCost::Baseline,
+                )
+                .unwrap();
                 for p in row.peers {
                     assert_eq!(p.verified, 480);
                     assert!(p.replayed >= p.corrections);
@@ -437,15 +541,41 @@ mod tests {
                 }
             }
         }
-        assert!(run(&inputs, Scenario::Equal, Policy::Current, 0, false).is_err());
+        assert!(
+            run(
+                &inputs,
+                Scenario::Equal,
+                Policy::Current,
+                0,
+                false,
+                CorrectionCost::Baseline
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn trim_limits_drift_without_pacing_the_slow_seat() {
         let inputs = tape(600);
         for (scenario, slow) in [(Scenario::SlowHost, 0), (Scenario::SlowGuest, 1)] {
-            let free = run(&inputs, scenario, Policy::Free, 2, false).unwrap();
-            let trim = run(&inputs, scenario, Policy::Trim, 2, false).unwrap();
+            let free = run(
+                &inputs,
+                scenario,
+                Policy::Free,
+                2,
+                false,
+                CorrectionCost::Baseline,
+            )
+            .unwrap();
+            let trim = run(
+                &inputs,
+                scenario,
+                Policy::Trim,
+                2,
+                false,
+                CorrectionCost::Baseline,
+            )
+            .unwrap();
             let fast = 1 - slow;
             assert_eq!(trim.peers[slow].pace_ms, 0.);
             assert!(trim.peers[fast].pace_ms > 0.);
