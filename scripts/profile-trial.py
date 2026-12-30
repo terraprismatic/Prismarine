@@ -2,7 +2,8 @@
 
 Set PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 when running replay-trial.py
 with --profile to collect the optional capture and recapture breakdowns,
-including animation phases and sprite-page statistics when available.
+including animation phases, sprite-page statistics, and sampled copy-byte
+estimates when available.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -25,6 +26,8 @@ ANIMATION_PHASES = ('query', 'blocks', 'walk', 'effects', 'background', 'meshes'
 SPRITE_PAGE_COUNTS = ('dirty', 'candidates', 'unchanged', 'copied', 'bytes',
                       'detached', 'recycled', 'sampled')
 SPRITE_PAGE_TOTALS = (*SPRITE_PAGE_COUNTS, 'first_chunk_sum')
+SPRITE_CHUNK_SIZES = (512, 1024, 2048)
+SPRITE_SAMPLE_BYTE_FIELDS = ('total', *(f'changed_{size}' for size in SPRITE_CHUNK_SIZES))
 ALLOC = ('forward_alloc', 'forward_free', 'resim_alloc', 'resim_free')
 
 
@@ -120,6 +123,20 @@ def summarize(windows):
                         except ValueError as error:
                             raise ValueError(f'{lane} sprite_pages.{field}: {error}') from error
                     stats['sprite_calls'] += calls
+                if 'sprite_sample_bytes' in sample:
+                    sampled = sample['sprite_sample_bytes']
+                    if not isinstance(sampled, dict) or sampled.keys() != set(SPRITE_SAMPLE_BYTE_FIELDS):
+                        raise ValueError(f'{lane} sprite_sample_bytes must be an object with keys: '
+                                         + ', '.join(SPRITE_SAMPLE_BYTE_FIELDS))
+                    for field in SPRITE_SAMPLE_BYTE_FIELDS:
+                        label = f'{lane} sprite_sample_bytes.{field}'
+                        try:
+                            value = nonnegative(sampled[field])
+                        except ValueError as error:
+                            raise ValueError(f'{label}: {error}') from error
+                        if value > sampled['total']:
+                            raise ValueError(f'{label}: must not exceed total')
+                        stats[f'sprite_sample_bytes_{field}'] += value
         for task in row['tasks']:
             priority, occurrence, calls, total, maximum = task
             if type(priority) is not int:
@@ -192,6 +209,14 @@ def report(archive, expected_rounds=None):
                 print(f'  {lane} animation phases (ms/checkpoint, {calls} sampled): {rates}')
             if 'sprite_calls' in stats:
                 report_sprite_pages(lane, stats)
+            if 'sprite_sample_bytes_total' in stats:
+                total = stats['sprite_sample_bytes_total']
+                # Changed byte totals already include the exact lengths of partial chunks.
+                rates = '  '.join(
+                    f'{size} B={(total - stats[f"sprite_sample_bytes_changed_{size}"]) / total:.1%}'
+                    if total else f'{size} B=n/a' for size in SPRITE_CHUNK_SIZES
+                )
+                print(f'  {lane} avoidable sampled copy bytes ({total} sampled bytes): {rates}')
         print('  inclusive: ' + '; '.join(f'{name}={counts[name]} calls, {times[name] / 1e6:.3f} ms'
                                            for name in ALLOC))
         for lane in ('forward', 'resim'):

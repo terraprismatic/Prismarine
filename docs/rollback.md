@@ -283,6 +283,25 @@ meshes), and other work. Labels distinguish ordinary capture from corrected
 recapture. Each average uses its own number of sampled checkpoints. Components
 are nested in the corresponding timer, not additional costs.
 
+For sprites, `dirty` counts physical write-watch pages; `candidates` counts
+logical pages compared against the previous checkpoint. Their boundaries
+need not align. `detached` counts changed page lists, not pages. Reuse is
+recycled destinations divided by copied pages. The profiler samples the
+first changed page and every 31st thereafter per lane and window. It compares
+saved bytes (not live game memory) at 512, 1024 and 2048 byte boundaries,
+counting partial tails exactly. Avoidable bytes exclude unchanged pages
+already shared and do not predict elapsed time or metadata costs.
+
+Paced stock Mamizou/Zanmu `5c62660c7cff9ba9` (source `08400fd4-arena`,
+base `77646b2`, control `ec1c012c129d8c5c`): raising the spare pool from
+16 to 48 MiB (`79fa336bf82436a1`) improved round-two recapture reuse from
+45/39% to 80/76% but not time on both seats. A fixed SSE2 page copy
+(`ddc84eaf65794418`) also failed to improve on the system copy. Neither
+change was retained. Sample run `cfc242aa8c12ce98` found 49% of round-two
+recapture sprite bytes avoidable at 1 KiB and 68% at 512 B. Benchmark
+sprite-only subdivisions against full capture, correction and restore costs
+before changing the shared checkpoint format.
+
 Only `trial-replay` records `replay_profile` windows (120 polls plus a final
 partial window per recorded round). The final result poll has a checkpoint
 but no forward tick. Timings are elapsed time, not CPU samples. The report

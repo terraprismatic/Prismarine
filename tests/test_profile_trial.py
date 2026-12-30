@@ -229,6 +229,63 @@ class ProfileTrial(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'recapture sprite_pages' + error):
                     profile['summarize']([row])
 
+    def test_sprite_sample_bytes_are_weighted_by_sampled_bytes(self):
+        def profiled(capture, recapture, corrected=1):
+            return dict(window(1, 1, corrected, corrected),
+                        checkpoint_components=dict(capture=capture, recapture=recapture))
+
+        first = dict(total=2050, changed_512=514, changed_1024=1026, changed_2048=2050)
+        second = dict(total=6146, changed_512=1024, changed_1024=2048, changed_2048=4096)
+        empty = dict.fromkeys(first, 0)
+        pages = dict(dirty=1, candidates=1, unchanged=0, copied=1, bytes=4096,
+                     detached=1, recycled=0, sampled=1, first_chunk_sum=0)
+        legacy = dict(checkpoint_sample(1, 0), sprite_pages=pages)
+        start = [dict(event='network_start', round=1)]
+        tick = [dict(event='network_tick')]
+        correction = [dict(event='network_corrected', applied=[[1, 2]])]
+        end = [window(1, 0, 0, 0), dict(event='confirmed_knockout')]
+        self.paired(
+            start + tick * 3 + correction * 3 + [
+                profiled(dict(legacy, sprite_sample_bytes=first), legacy),
+                profiled(dict(checkpoint_sample(1, 0), sprite_sample_bytes=second),
+                         dict(legacy, sprite_sample_bytes=first)),
+                profiled(legacy, legacy),
+            ] + end,
+            start + tick + [profiled(legacy, dict(checkpoint_sample(0, 0), sprite_sample_bytes=empty),
+                                     corrected=0)] + end,
+        )
+        output = StringIO()
+        with redirect_stdout(output):
+            profile['report'](self.archive)
+        host, guest = output.getvalue().split('guest round 1:')
+        self.assertIn('  capture avoidable sampled copy bytes (8196 sampled bytes): '
+                      '512 B=81.2%  1024 B=62.5%  2048 B=25.0%', host)
+        self.assertIn('  recapture avoidable sampled copy bytes (2050 sampled bytes): '
+                      '512 B=74.9%  1024 B=50.0%  2048 B=0.0%', host)
+        self.assertNotIn('  capture avoidable sampled copy bytes', guest)
+        self.assertIn('  recapture avoidable sampled copy bytes (0 sampled bytes): '
+                      '512 B=n/a  1024 B=n/a  2048 B=n/a', guest)
+
+    def test_invalid_sprite_sample_bytes(self):
+        totals = dict(total=10, changed_512=0, changed_1024=0, changed_2048=0)
+        for sampled, error in [
+            (None, ' must be an object with keys'),
+            (list(totals), ' must be an object with keys'),
+            ({k: v for k, v in totals.items() if k != 'total'}, ' must be an object with keys'),
+            (dict(totals, extra=0), ' must be an object with keys'),
+            (dict(totals, total=True), r'\.total: expected a nonnegative integer'),
+            (dict(totals, changed_512=0.0), r'\.changed_512: expected a nonnegative integer'),
+            (dict(totals, changed_1024=-1), r'\.changed_1024: expected a nonnegative integer'),
+            (dict(totals, changed_2048=11), r'\.changed_2048: must not exceed total'),
+        ]:
+            with self.subTest(sampled=sampled):
+                row = dict(window(), checkpoint_components=dict(
+                    capture=checkpoint_sample(1, 0),
+                    recapture=dict(checkpoint_sample(1, 0), sprite_sample_bytes=sampled),
+                ))
+                with self.assertRaisesRegex(ValueError, 'recapture sprite_sample_bytes' + error):
+                    profile['summarize']([row])
+
     def test_invalid_profiles(self):
         def complete(n):
             return [dict(event='network_start', round=n), dict(event='network_tick'),

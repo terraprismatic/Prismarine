@@ -41,7 +41,41 @@ pub(super) enum Component {
 const COMPONENTS: usize = Component::Meshes as usize + 1;
 
 #[derive(Default, serde::Serialize)]
+struct SpriteSampleBytes {
+    total: u64,
+    changed_512: u64,
+    changed_1024: u64,
+    changed_2048: u64,
+}
+
+impl SpriteSampleBytes {
+    fn record(&mut self, old: &[u8], new: &[u8]) {
+        debug_assert_eq!(old.len(), new.len());
+        self.total += new.len() as u64;
+        // Count a larger chunk once even when several of its children differ.
+        let mut last_kib = None;
+        let mut last_pair = None;
+        for (i, (a, b)) in old.chunks(512).zip(new.chunks(512)).enumerate() {
+            if a == b {
+                continue;
+            }
+            self.changed_512 += b.len() as u64;
+            if last_kib != Some(i / 2) {
+                last_kib = Some(i / 2);
+                self.changed_1024 += (new.len() - i / 2 * 1024).min(1024) as u64;
+            }
+            if last_pair != Some(i / 4) {
+                last_pair = Some(i / 4);
+                self.changed_2048 += (new.len() - i / 4 * 2048).min(2048) as u64;
+            }
+        }
+    }
+}
+
+#[derive(Default, serde::Serialize)]
 pub(super) struct SpritePages {
+    #[serde(skip)]
+    sample_bytes: SpriteSampleBytes,
     pub(super) dirty: u64,
     candidates: u64,
     unchanged: u64,
@@ -69,6 +103,7 @@ impl SpritePages {
         if self.copied % 31 == 1
             && let Some(i) = old.chunks(64).zip(new.chunks(64)).position(|(a, b)| a != b)
         {
+            self.sample_bytes.record(old, new);
             self.sampled += 1;
             self.first_chunk_sum += i as u64;
         }
@@ -86,7 +121,8 @@ impl CheckpointStats {
     fn event(&self) -> serde_json::Value {
         use Component::*;
         let animations: u64 = self.ns[AnimationSetup as usize..].iter().sum();
-        json!({"calls":self.calls, "sprite_pages":self.sprite_pages, "times_ns":{
+        json!({"calls":self.calls, "sprite_pages":self.sprite_pages,
+                    "sprite_sample_bytes":self.sprite_pages.sample_bytes, "times_ns":{
             "core":self.ns[Core as usize], "ecl":self.ns[Ecl as usize],
             "animations":animations, "other":self.ns[Other as usize]},
             "animation_ns":{
@@ -324,6 +360,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subpage_estimates_count_shared_parents_and_short_tails_once() {
+        let mut stats = SpriteSampleBytes::default();
+        let mut bytes = [0; 3071];
+        for i in [0, 511, 512, 3070] {
+            bytes[i] = 1;
+        }
+        stats.record(&[0; 3071], &bytes);
+        assert_eq!(stats.total, 3071);
+        assert_eq!(stats.changed_512, 1535);
+        assert_eq!(stats.changed_1024, 2047);
+        assert_eq!(stats.changed_2048, 3071);
+    }
+
+    #[test]
     fn checkpoint_samples_follow_the_outer_timer_lane() {
         begin(1);
         CHECKPOINT_ENABLED.set(false);
@@ -351,6 +401,7 @@ mod tests {
         assert_eq!(event["checkpoint_components"]["recapture"]["calls"], 2);
         for lane in ["capture", "recapture"] {
             let stats = &event["checkpoint_components"][lane];
+            assert_eq!(stats["sprite_sample_bytes"]["total"], 65);
             let pages = &stats["sprite_pages"];
             assert_eq!(pages["candidates"], stats["calls"].as_u64().unwrap() * 2);
             assert_eq!(pages["recycled"], stats["calls"]);
