@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const FRAME: u64 = 1_000_000_u64.div_ceil(FPS as u64);
+const MAX_CATCH_UP: usize = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -95,6 +96,8 @@ struct Request {
     input_queue: usize,
     #[serde(default)]
     confirmed_saving_us: u64,
+    #[serde(default)]
+    catch_up: usize,
     realtime: bool,
 }
 
@@ -145,6 +148,40 @@ struct Metrics {
     // Wall-clock estimates are meaningless in virtual runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     recommendations: Option<[u64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catch_up: Option<CatchUpMetrics>,
+}
+
+#[derive(Default, Serialize, Debug, PartialEq)]
+struct CatchUpMetrics {
+    advances: usize,
+    peak_streak: usize,
+    peak_pending: usize,
+    // Recovery here means the temporary queue drained, not that a seat
+    // regained its phase relative to the other seat or the start of the round.
+    recovered: usize,
+    peak_recovery_ms: f64,
+    shortened_ms: f64,
+}
+
+#[derive(Default)]
+struct CatchUp {
+    started: u64,
+    buffer_until: u64,
+    due: u64,
+    finished: u64,
+    streak: usize,
+}
+
+impl CatchUp {
+    fn dispatch_at(&self, regular: u64, limit: usize) -> u64 {
+        if self.streak < limit {
+            // Only compress the cadence for a deadline that has already passed.
+            regular.min(self.finished.max(self.due + 1))
+        } else {
+            regular
+        }
+    }
 }
 
 #[derive(Default)]
@@ -168,6 +205,7 @@ struct Peer {
     consecutive: usize,
     window: usize,
     over_budget: bool,
+    catch_up: CatchUp,
     metrics: Metrics,
 }
 
@@ -190,8 +228,23 @@ impl Peer {
         }
     }
 
-    fn event(&self, capacity: usize) -> (u64, bool) {
-        if !self.pending.is_empty() && (self.pending.len() >= capacity || self.ready <= self.next) {
+    fn event(&self, model: Model) -> (u64, bool) {
+        if model.catch_up != 0 {
+            // Sample at the normal producer cadence only while the trigger job
+            // is still running. Once dispatch resumes, drain without refilling.
+            let can_buffer =
+                self.next < self.catch_up.buffer_until && self.pending.len() < model.catch_up + 1;
+            return if can_buffer {
+                (self.next, false)
+            } else if self.pending.is_empty() {
+                (self.next.max(self.ready), false)
+            } else {
+                (self.catch_up.dispatch_at(self.ready, model.catch_up), true)
+            };
+        }
+        if !self.pending.is_empty()
+            && (self.pending.len() >= model.capacity || self.ready <= self.next)
+        {
             (self.ready, true)
         } else {
             (self.next, false)
@@ -246,6 +299,39 @@ impl Peer {
             self.metrics.discounted += 1;
         }
         self.previous_known = known;
+        if let Some(metrics) = &mut self.metrics.catch_up {
+            let catch = &mut self.catch_up;
+            catch.finished = now + work;
+            if sent == now {
+                // Work includes the full modeled update and replay costs; no
+                // presentation work is skipped or subtracted by catch-up.
+                catch.started = now;
+                catch.buffer_until = if work > FRAME { catch.finished } else { 0 };
+                catch.due = now + FRAME;
+                catch.streak = 0;
+            } else {
+                catch.buffer_until = 0;
+                catch.streak = if now < self.ready {
+                    catch.streak + 1
+                } else {
+                    0
+                };
+                catch.due += FRAME;
+                if n < frames {
+                    if catch.streak > 0 {
+                        metrics.advances += 1;
+                        metrics.peak_streak = metrics.peak_streak.max(catch.streak);
+                        metrics.shortened_ms += (self.ready - now) as f64 / 1000.;
+                    }
+                    if self.pending.is_empty() {
+                        metrics.recovered += 1;
+                        metrics.peak_recovery_ms = metrics
+                            .peak_recovery_ms
+                            .max((now - catch.started) as f64 / 1000.);
+                    }
+                }
+            }
+        }
         self.ready = now + FRAME.max(work);
         Ok(())
     }
@@ -291,6 +377,7 @@ struct Model {
     cost: CorrectionCost,
     capacity: usize,
     saving_us: u64,
+    catch_up: usize,
 }
 
 fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool) -> Result<Row> {
@@ -302,6 +389,11 @@ fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool
     }
     if capacity > 4 {
         return Err("input queue capacity exceeds four".into());
+    }
+    if model.catch_up > MAX_CATCH_UP || (model.catch_up != 0 && (realtime || capacity != 0)) {
+        return Err(
+            "catch-up requires virtual time, no permanent queue, and a limit of 0 to 3".into(),
+        );
     }
     let frames = tape.inputs.len();
     if !(1..=ROUND_LIMIT).contains(&frames) || (realtime && frames > 1200) {
@@ -338,6 +430,11 @@ fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool
     }
     link.borrow_mut().latency = scenario.latency();
     let mut peers = [Peer::default(), Peer::default()];
+    if model.catch_up != 0 {
+        for peer in &mut peers {
+            peer.metrics.catch_up = Some(CatchUpMetrics::default());
+        }
+    }
     let mut lead_time = 0i64;
     let mut peak_lead = 0;
     let mut last = 0;
@@ -345,7 +442,7 @@ fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool
     let clock = Instant::now();
     let pad = usize::from(delay);
     loop {
-        let events = peers.each_ref().map(|p| p.event(capacity));
+        let events = peers.each_ref().map(|p| p.event(model));
         let i = usize::from(events[1].0 < events[0].0);
         let (mut now, dispatch) = events[i];
         if now == u64::MAX {
@@ -435,13 +532,19 @@ fn simulate(tape: &Tape, model: Model, policy: Policy, delay: u8, realtime: bool
         peer.applied.push(decision.next);
         peer.check(i, pad, tape, decision.confirmed)?;
         peer.pending.push_back(now);
+        if n < frames
+            && now < peer.catch_up.buffer_until
+            && let Some(metrics) = &mut peer.metrics.catch_up
+        {
+            metrics.peak_pending = metrics.peak_pending.max(peer.pending.len());
+        }
         if peer.pending.len() == 1 && peer.ready <= now {
             peer.dispatch(now, i, frames, pad, model)?;
             if n < frames {
                 elapsed = elapsed.max(peer.ready);
             }
         }
-        peer.next = if capacity == 0 {
+        peer.next = if capacity == 0 && model.catch_up == 0 {
             peer.ready
         } else {
             now + FRAME
@@ -500,6 +603,7 @@ fn main() -> Result<()> {
                                 capacity: request.input_queue,
                                 saving_us: request.confirmed_saving_us,
                                 cost: request.correction_cost,
+                                catch_up: request.catch_up,
                             },
                             policy,
                             delay,
@@ -560,6 +664,7 @@ mod tests {
                 cost,
                 capacity: 0,
                 saving_us: 0,
+                catch_up: 0,
             },
             policy,
             delay,
@@ -585,6 +690,7 @@ mod tests {
                     cost: CorrectionCost::Dense,
                     capacity,
                     saving_us: 0,
+                    catch_up: 0,
                 };
                 let row = simulate(&inputs, model, Policy::Free, delay, false).unwrap();
                 for p in &row.peers {
@@ -593,6 +699,101 @@ mod tests {
                     assert!(usize::from(p.peak_depth) <= MAX_PREDICTION);
                 }
                 assert_eq!(row.peers[0].peak_queue_ms > 0., capacity > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn catch_up_requires_missed_deadline_finished_work_and_streak_budget() {
+        let regular = 4 * FRAME;
+        let mut clock = CatchUp {
+            due: 3 * FRAME + 5,
+            finished: 3 * FRAME + 1,
+            ..CatchUp::default()
+        };
+        assert_eq!(clock.dispatch_at(regular, 1), clock.due + 1);
+        clock.finished = clock.due + 9;
+        assert_eq!(clock.dispatch_at(regular, 1), clock.finished);
+        clock.streak = 1;
+        assert_eq!(clock.dispatch_at(regular, 1), regular);
+        clock.due = regular;
+        assert_eq!(clock.dispatch_at(regular, 2), regular);
+    }
+
+    #[test]
+    fn catch_up_keeps_steady_dispatch_coupled_and_drains_after_a_burst() {
+        let model = Model {
+            scenario: Scenario::Equal,
+            cost: CorrectionCost::Dense,
+            capacity: 0,
+            saving_us: 0,
+            catch_up: 1,
+        };
+        let mut inputs = Tape {
+            round: 1,
+            inputs: vec![[0, 0]; 239],
+        };
+        let steady = simulate(&inputs, model, Policy::Free, 0, false).unwrap();
+        assert!((steady.hz - 1e6 / FRAME as f64).abs() < 1e-10);
+        for p in steady.peers {
+            assert_eq!(p.catch_up.unwrap(), CatchUpMetrics::default());
+            assert_eq!(p.peak_input_ms, 0.);
+        }
+        inputs.inputs[238] = [255, 251];
+        let burst = Model {
+            scenario: Scenario::Burst,
+            ..model
+        };
+        let row = simulate(&inputs, burst, Policy::Free, 0, false).unwrap();
+        let control = simulate(
+            &inputs,
+            Model {
+                catch_up: 0,
+                ..burst
+            },
+            Policy::Free,
+            0,
+            false,
+        )
+        .unwrap();
+        let host = row.peers[0].catch_up.as_ref().unwrap();
+        assert_eq!(
+            (
+                host.advances,
+                host.peak_streak,
+                host.peak_pending,
+                host.recovered
+            ),
+            (1, 1, 2, 1)
+        );
+        assert_eq!(host.peak_recovery_ms, 86.);
+        assert_eq!(host.shortened_ms, (FRAME - 8_000) as f64 / 1000.);
+        assert!(row.hz > control.hz);
+        let host_age = &row.peers[0];
+        assert_eq!(host_age.peak_input_ms, (78_000 - FRAME) as f64 / 1000.);
+        // Two real samples taken one frame apart during the overrun. The
+        // producer resumes at the current deadline, never filling missed slots.
+        let total_ms = (78_000 - FRAME + 86_000 - 2 * FRAME) as f64 / 1000.;
+        assert!((host_age.mean_input_ms * 239. - total_ms).abs() < 1e-9);
+        assert!(row.peers.iter().all(|p| p.verified == 239));
+
+        for scenario in [Scenario::Burst, Scenario::SlowHost, Scenario::SlowGuest] {
+            let row = simulate(
+                &tape(360),
+                Model {
+                    scenario,
+                    catch_up: 2,
+                    ..model
+                },
+                Policy::Trim,
+                9,
+                false,
+            )
+            .unwrap();
+            for p in row.peers {
+                let metrics = p.catch_up.unwrap();
+                assert!(metrics.peak_pending <= 3 && metrics.peak_streak <= 2);
+                assert_eq!(p.verified, 360);
             }
         }
     }
@@ -612,6 +813,7 @@ mod tests {
             cost: CorrectionCost::Dense,
             capacity: 2,
             saving_us: 1000,
+            catch_up: 0,
         };
         peer.revise(1);
         peer.dispatch(2 * FRAME, 0, 3, 0, model).unwrap();
@@ -650,6 +852,7 @@ mod tests {
             capacity: 0,
             cost: CorrectionCost::Dense,
             saving_us: 1000,
+            catch_up: 0,
         };
         let row = simulate(&tape(60), model, Policy::Free, 9, false).unwrap();
         assert_eq!(row.peers[1].discounted, 59);

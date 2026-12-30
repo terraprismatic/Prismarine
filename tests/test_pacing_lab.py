@@ -51,6 +51,9 @@ class PacingLab(unittest.TestCase):
             peer = dict(corrections=0, replayed=0, peak_depth=0, wait_ms=0, pace_ms=1, verified=frames,
                         mean_input_ms=0, peak_input_ms=0, mean_queue_ms=0, peak_queue_ms=0,
                         confirmed_dispatches=0, discounted=0)
+            if self.request.get('catch_up'):
+                peer['catch_up'] = dict(advances=0, peak_streak=0, peak_pending=0, recovered=0,
+                                        peak_recovery_ms=0, shortened_ms=0)
             results.append(dict(round=r['round'], scenario=scenario, policy=policy, delay=delay,
                                 frames=frames, hz=60, mean_lead=-0.5, peak_lead=2,
                                 peers=[peer, dict(peer)]))
@@ -88,6 +91,33 @@ class PacingLab(unittest.TestCase):
         self.assertEqual(self.request['input_queue'], 2)
         self.assertEqual(report['input_queue'], 2)
         self.invoke('--input-queue', '5', error='invalid choice', status=2)
+
+    def test_catch_up_is_opt_in_virtual_and_excludes_permanent_queue(self):
+        self.assertNotIn('catch_up', json.loads(self.invoke('--json')))
+        self.assertNotIn('catch_up', self.request)
+        report = json.loads(self.invoke('--json', '--catch-up', '1'))
+        self.assertEqual(self.request['catch_up'], 1)
+        self.assertEqual(report['catch_up'], 1)
+        self.assertEqual(report['results'][0]['peers'][0]['catch_up']['advances'], 0)
+        self.assertIn('no presentation savings modeled', self.invoke('--catch-up', '1'))
+        self.run_mock.reset_mock()
+        self.invoke('--catch-up', '4', error='invalid choice', status=2)
+        self.invoke('--catch-up', '1', '--realtime', error='requires virtual mode', status=2)
+        self.invoke('--catch-up', '1', '--input-queue', '2', error='cannot be combined', status=2)
+        self.run_mock.assert_not_called()
+
+    def test_catch_up_rejects_invalid_runner_metrics(self):
+        def altered(*args, **kwargs):
+            result = self.result(*args, **kwargs)
+            results = json.loads(result.stdout)
+            results[0]['peers'][0]['catch_up'][field] = value
+            result.stdout = json.dumps(results)
+            return result
+
+        self.run_mock.side_effect = altered
+        for field, value in (('peak_streak', 2), ('peak_pending', 3), ('shortened_ms', -1)):
+            with self.subTest(field=field):
+                self.invoke('--catch-up', '1', error=f'Invalid catch-up {field}')
 
     def test_confirmed_saving_is_explicit_and_bounded(self):
         self.assertIn('1000 us (hypothetical)', self.invoke('--confirmed-saving-us', '1000'))

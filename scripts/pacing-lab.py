@@ -82,6 +82,17 @@ def validate(rows, request):
             known, discounted = peer['confirmed_dispatches'], peer['discounted']
             if type(known) is not int or type(discounted) is not int or not 0 <= discounted <= known <= frames:
                 raise ValueError(f'Invalid confirmed dispatch counts for {case}')
+            if limit := request.get('catch_up', 0):
+                catch = peer['catch_up']
+                for field, maximum in (('advances', frames), ('peak_streak', limit),
+                                       ('peak_pending', limit + 1), ('recovered', frames)):
+                    value = catch[field]
+                    if type(value) is not int or not 0 <= value <= maximum:
+                        raise ValueError(f'Invalid catch-up {field} for {case}')
+                for field in ('peak_recovery_ms', 'shortened_ms'):
+                    value = catch[field]
+                    if not number(value) or value < 0:
+                        raise ValueError(f'Invalid catch-up {field} for {case}')
     if expected:
         raise ValueError(f'Missing pacing rows: {len(expected)} (first: {next(iter(expected))})')
 
@@ -92,16 +103,24 @@ def print_table(report):
     print(f"Correction cost: {report['correction_cost']}. Model Hz is not actual performance. Positive mean lead = host ahead.")
     print(f"Input queue: {report['input_queue']}. Host / guest: corrections, replayed, peak depth, wait ms, pace ms.")
     print(f"Consecutive confirmed saving: {report['confirmed_saving_us']} us (hypothetical).")
+    if limit := report.get('catch_up', 0):
+        print(f'Catch-up: up to {limit} consecutive faster advances, {limit + 1} temporary pending inputs; '
+              'no presentation savings modeled.')
     print('Rnd Scenario    Policy  Delay Frames Model Hz Mean lead Peak lead  Host / Guest')
     for row in report['results']:
         peers = ' / '.join(', '.join(f'{peer[k]:g}' for k in PEER_FIELDS) for peer in row['peers'])
         print(f"{row['round']:>3} {row['scenario']:<11} {row['policy']:<7} {row['delay']:>5} "
               f"{row['frames']:>6} {row['hz']:>8.2f} {row['mean_lead']:>+9.2f} "
               f"{row['peak_lead']:>9g}  {peers}")
-        if report['input_queue'] or report['confirmed_saving_us'] or row['delay']:
+        if report['input_queue'] or report['confirmed_saving_us'] or row['delay'] or limit:
             print('  Host / guest: ' + ' / '.join(
                 f"input age mean/peak {p['mean_input_ms']:.2f}/{p['peak_input_ms']:.2f} ms, "
                 f"{p['confirmed_dispatches']} known, {p['discounted']} discounted" for p in row['peers']))
+        if limit:
+            print('  Host / guest: ' + ' / '.join(
+                f"{c['advances']} catch-up advances (peak streak {c['peak_streak']}), "
+                f"{c['recovered']} drains (peak {c['peak_recovery_ms']:.2f} ms), "
+                f"{c['shortened_ms']:.2f} ms shorter gaps" for c in (p['catch_up'] for p in row['peers'])))
 
 
 def main(argv=None):
@@ -116,6 +135,9 @@ def main(argv=None):
                         help='Hypothetical work saved on consecutive known dispatches without rewind (0-3000 us)')
     parser.add_argument('--input-queue', type=int, choices=range(5), default=0,
                         help='Maximum pending GGRS updates ahead of native dispatch (0: coupled)')
+    parser.add_argument('--catch-up', type=int, choices=range(4), default=0, metavar='N',
+                        help='Virtual only: up to N (0-3) consecutive faster simulation advances after missed '
+                             'deadlines, with a temporary N+1 input queue (0: off)')
     parser.add_argument('--correction-cost', choices=('baseline', 'dense'), default='baseline',
                         help='Extra ms per correction: baseline 1 + 2.5/depth tick; dense 4.5 + 4.1/depth tick')
     parser.add_argument('--policies', choices=('free', 'current', 'budget', 'trim'), nargs='+',
@@ -126,6 +148,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if any(path.suffix != '.zip' for path in (args.host, args.guest)):
         parser.error('host and guest must be original .zip archives')
+    if args.catch_up and (args.realtime or args.input_queue):
+        parser.error('--catch-up requires virtual mode and cannot be combined with --input-queue')
     if args.realtime:
         if (args.round is None or args.limit is None or args.limit > 1200
                 or len(args.scenarios) != 1 or len(args.delays) != 1):
@@ -147,6 +171,8 @@ def main(argv=None):
                        scenarios=list(dict.fromkeys(args.scenarios)), policies=list(dict.fromkeys(policies)),
                        realtime=args.realtime, correction_cost=args.correction_cost, input_queue=args.input_queue,
                        confirmed_saving_us=args.confirmed_saving_us)
+        if args.catch_up:
+            request['catch_up'] = args.catch_up
         process = subprocess.run(COMMAND, cwd=SCRIPTS.parent, input=json.dumps(request),
                                  capture_output=True, text=True, encoding='utf8')
         if process.returncode:
@@ -157,6 +183,8 @@ def main(argv=None):
         report = dict(match_id=key, build=build, realtime=args.realtime,
                       correction_cost=args.correction_cost, input_queue=args.input_queue,
                       confirmed_saving_us=args.confirmed_saving_us, results=rows)
+        if args.catch_up:
+            report['catch_up'] = args.catch_up
         if args.json:
             print(json.dumps(report))
         else:

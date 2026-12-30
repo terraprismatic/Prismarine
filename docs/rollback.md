@@ -266,8 +266,34 @@ Mamizou/Zanmu R2, `--realtime --policies current --scenarios slow-guest
 control 54.11/54.02 Hz, queue 2 55.83/55.77, delay 1 55.91/55.89,
 1000 us saving 54.35/54.38. No GGRS wait recommendations fired. Queue 2
 aged inputs by 32.7–34.8 ms on average versus 17.8–17.9 with delay 1.
-Do not ship a permanent queue on these results. Next compare short bursts
-with a queue that can drain, and measure native delay 0 vs 1 at moderate RTT.
+Do not ship a permanent queue on these results.
+
+### Temporary buffering with catch-up
+
+Use the same two recordings and 1,080-submission dense `free` sweep above
+with `--delays 0 --catch-up N` (virtual only, no `--input-queue`). Zero
+is the coupled control. During a job that overruns the frame budget, the
+producer can queue up to N+1 decisions at the usual cadence. At the end
+of the job dispatch drains without refilling. Only overdue work can shorten
+up to N consecutive gaps; every update pays full work, with no assumed
+render saving. Queue recovery measures time from the triggering dispatch
+until the last queued decision starts, not return to the original schedule.
+Changing N also changes capacity. A sample due exactly at job completion
+is not buffered; dispatch itself does not poll the network.
+
+| Catch-up cap | Model Hz | Replay ticks | Mean / peak age ms | Burst-only Hz | Burst-only ticks |
+|---|---:|---:|---:|---:|---:|
+| Off | 57.107 | 13818 | 0.003 / 27.0 | 57.100 | 2197 |
+| 1 | 57.128 | 13885 | 0.720 / 74.0 | 57.207 | 2225 |
+| 2 | 57.154 | 13850 | 0.738 / 74.0 | 57.365 | 2190 |
+| 3 | 57.179 | 13846 | 0.756 / 74.0 | 57.511 | 2186 |
+| Off, delay 1 | 58.728 | 8021 | 17.028 / 86.6 | 58.187 | 1306 |
+
+All 120 cases verified both input streams (24 per row, four burst cases
+per row). Cap 3 shortened 118 gaps, 92 in bursts. It barely changed replay
+work or overall throughput. Input age starts at first submission attempt:
+it excludes time **before** sampling while blocked. This does not justify
+moving live device polling off the native dispatch path.
 
 ### Recorded controls
 
@@ -318,6 +344,60 @@ where `confirmed[seat] > index` on both and `depths[seat] == 0` on the
 second. Pressure yielded 0/0; local yielded 0/1077, with guest median
 `checkpoint_us` 1067. This stresses corrections, not the late-game memory
 load of dense Mamizou/Zanmu. It is not a before/after capture benchmark.
+
+### Native delay comparison
+
+```sh
+PRISMARINE_ENEMY_ARENA=1 PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 python -B scripts/replay-trial.py games/new_gamess/1dd5224a6124bfe4-logs-host.zip games/new_gamess/1dd5224a6124bfe4-logs-guest.zip --prefix 2400 --game target/phase1-clean-13922 --profile --latency-ms 25 --input-delay 1
+```
+
+Repeat with `--input-delay 0` (default). `--latency-ms` is 0–75, default
+75; `--no-added-latency` is equivalent to zero. The delay-1 experiment
+requires a paced, single-round profile prefix with a neutral first pair.
+The tape stores **applied** pairs. Submit pair i+1 at poll i; GGRS supplies
+pair 0. For N source updates the logged submission limit is N+120-delay,
+so both treatments require N+120 confirmed updates and end at N+138 polls
+unless a result intervenes. Reject non-neutral openings instead of changing
+the trajectory (e.g. `e57f8d584ad1f0f2` and `5c62660c7cff9ba9`).
+
+Native `930fe25`, Hisami/Yachie `06668e5f` match `1dd5224a6124bfe4`.
+All ten capped runs matched the requested original inputs and world hashes
+on both seats. This does not exercise the original round-two allocator stop.
+Added latency starts when the launcher polls each incoming input packet,
+not at transmission. With 25 ms per direction GGRS reported 66–100 ms RTT
+in the longer runs; do not interpret this as a controlled 50 ms RTT link.
+
+| Prefix | Added ms each way | Delay 0 replay IDs | Delay 1 replay IDs |
+|---|---:|---|---|
+| 1080, 0/1 then 1/0 | 25 | `3150702cca3a626e`, `15def277d8edc6e7` | `21be15e2a0abaff4`, `39cd1c6a1189dc14` |
+| 2520, 0/1 | 25 | `9100fccf7042ae22` | `10bc6ebf370228fe` |
+| 2400, 1/0 | 25 | `8972b7d82682e22f` | `f329b212c6e4ecb0` |
+| 1080, 1/0 | 0 | `74bbb6e2e35640b4` | `95cb383ba0140499` |
+
+Compare the first 2,400 updates from **each** longer run, pooling two
+repetitions and both seats per delay. Use `depths[seat]` and `total_us`
+from polls 0–2399, `interval_us` from polls 1–2400, and the first twenty
+120-poll `replay_profile` windows per seat. Exclude the tail, drain and
+bot R2 (the 2,520 runs ended with a knockout during the neutral tail).
+
+| Delay | Corrections | Replayed ticks | Correction ms/poll | Observer ms/poll | Hz | p95 / p99 ms | Intervals >25 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 1780 | 4467 | 1.517 | 3.809 | 59.54 | 17.43 / 26.62 | 106 / 9600 |
+| 1 | 1795 | 2628 | 1.081 | 3.281 | 59.86 | 17.10 / 21.14 | 50 / 9600 |
+
+All runs had zero input waits through the measured windows. Only
+`9100fccf7042ae22` logged pacing sleep (823 ms summed). The reverse-order
+pair alone still fell from 52 to 25 intervals over 25 ms. At updates
+1801–2400, all long intervals followed rewinds (103 → 47); p99 fell from
+38.43 to 31.12 ms. Delay reduced **depth**, not correction frequency.
+In the short 25 ms trials replay work fell 2032 → 1171 ticks but both
+settings were already near 60 Hz. Locally, 380 one-tick rewinds became
+zero without improving throughput. One frame costs about 16.7 ms at 60 Hz;
+these runs measure simulation timing, not physical input latency. Keep live
+defaults unchanged. Next compare manual 0/1 on separate PCs under real
+jitter, recording both responsiveness and late-frame counts.
+
+### Batch runner
 
 ```powershell
 python -B scripts/replay-batch.py HOST.zip GUEST.zip --game target/phase1-clean-13922 --profiles arena arena128 --uncapped
