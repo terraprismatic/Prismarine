@@ -139,6 +139,42 @@ limit needs investigation, not a registry reset. For a second-game failure,
 compare the new selection, seed, equipped cards and initial world before
 looking at the first correction.
 
+## Directional microtap comparison
+
+```sh
+python -B scripts/compare-microtap.py --pair HOST.zip GUEST.zip --json
+```
+
+Repeat `--pair` to pool matches. The script verifies each pair and rejects
+any mismatch between repeat-last and the recorded regular rewinds of depth
+2 or more. It holds confirmation batches fixed, uses only the confirmed
+remote prefix, and changes just the direction nibble. Compact logs cannot
+resolve arrivals beyond that prefix or distinguish on-time from one-tick
+late inputs. Model those at the logged batch, but exclude ambiguous ticks,
+depth-one passes and terminal work from policy scores. A wrong prediction
+is one incorrect remote mask at confirmation, not necessarily a new rewind.
+
+Build `08400fd4-arena`, sessions `155eac2013d2c5f2` (`5c62660c7cff9ba9`,
+`06d91479b66a00d8`) and `95a9825edf29212c` (`2a730f32b5077656`,
+`473f7d513056f594`, `7b3cd866404dc7c5`, `cf5a42d10522898a`,
+`f05e1ac62f2dd59b`). Both seats, 248,325 polls, 121,642 scored inputs,
+zero control misses. All policies peaked at eight ticks.
+
+| Direction policy | Wrong masks | Rewinds | Replayed ticks |
+|---|---:|---:|---:|
+| Repeat last | 20,504 | 18,675 | 61,965 |
+| `tap-3`: release after two ticks | 20,604 | 18,786 | 62,306 |
+| `reference`: release after three | 20,708 | 18,889 | 62,633 |
+| `reference-rebase`: also repair stale speculative inputs | 20,700 | 18,889 | 62,634 |
+
+The reference (`96fcf307`) needs three preceding nonzero direction runs of
+at most three ticks, with the oldest starting fewer than 32 ticks before the
+latest confirmed input. The earlier variant uses runs of at most two ticks
+ending within 30 ticks. Both predict neutral movement only while the current
+confirmed run is still short. Keep repeat-last: **all seven** matches cost
+more replay ticks with each alternative, combining both seats. This is not a
+live benchmark of the web runtime or evidence about other players' habits.
+
 ## Offline GGRS pacing lab
 
 Use completed trial archives, host first (pass a combined ZIP twice). Cargo
