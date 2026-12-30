@@ -320,6 +320,30 @@ profiled runs, not isolated CPU timings: correction depths vary and the
 profiler samples by page count. Before trying smaller units again, measure
 a design that avoids separate allocation and reference counting per unit.
 
+A second experiment on `830735e` pooled changed full sprite pages in
+16-slot slabs (4 KiB slots, 64 MiB slab payload cap, heap fallback). Each
+slot had its own reference count and shared slab owner. Initial reservations,
+short tails and other regions stayed on the existing heap path. Same paced
+fixture and profiler; compare each seat with the fresh control, not the
+number of corrections alone:
+
+| Replay | R2 reuse | R1 recapture ms | R2 capture ms | R2 recapture ms | R2 restore + verify ms |
+| --- | --- | --- | --- | --- | --- |
+| Slab `86c3440400add6dc` | 85/80% | 2.422/2.439 | 3.581/3.533 | 3.189/3.226 | 4.693/4.814 |
+| Control `7f51a4e4ad48d194` | 44/40% | 2.333/2.392 | 3.333/3.431 | 3.044/3.087 | 4.602/4.399 |
+
+Both matched `44f6d889d65fcf92` on all 13,986 finalized inputs and hashes.
+The prototype retained peak slab storage and did not improve capture time;
+it was removed. This tested allocator reuse, not removal of per-page counts.
+
+The source Internet match had 1,269/302 corrections in R1 and 1,057/225
+in R2. During the overlapping slowest R1 windows (P1 updates 7251–7310,
+P2 7241–7300), observer time averaged 20.29/7.22 ms and time outside the
+observer 12.22/24.29 ms. The source lacks forward timing. Do not infer
+which peer initiated the slowdown or attribute the residual to rendering.
+Next compare corrected ticks, lead and waits under reversed seats with
+forward timing enabled; the local paced replay did not reproduce that skew.
+
 Only `trial-replay` records `replay_profile` windows (120 polls plus a final
 partial window per recorded round). The final result poll has a checkpoint
 but no forward tick. Timings are elapsed time, not CPU samples. The report
