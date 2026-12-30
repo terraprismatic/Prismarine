@@ -298,9 +298,27 @@ base `77646b2`, control `ec1c012c129d8c5c`): raising the spare pool from
 45/39% to 80/76% but not time on both seats. A fixed SSE2 page copy
 (`ddc84eaf65794418`) also failed to improve on the system copy. Neither
 change was retained. Sample run `cfc242aa8c12ce98` found 49% of round-two
-recapture sprite bytes avoidable at 1 KiB and 68% at 512 B. Benchmark
-sprite-only subdivisions against full capture, correction and restore costs
-before changing the shared checkpoint format.
+recapture sprite bytes avoidable at 1 KiB and 68% at 512 B.
+
+Sprite-only subdivision trials on `72dc0ab` kept the 4 KiB Windows watch
+and a combined 16 MiB recycle budget. Same paced fixture and profiler as
+above. Values are host/guest; MB is decimal. Capture is per poll,
+recapture per corrected tick and restore includes verification per correction.
+
+| Sprite size / replay | R1 recapture ms | R2 copied MB | R2 capture ms | R2 recapture ms | R2 restore ms |
+| --- | --- | --- | --- | --- | --- |
+| 1 KiB `952b69cb3c8c6840` | 2.517/2.583 | 2.32/2.23 | 3.877/3.964 | 3.353/3.413 | 4.388/4.341 |
+| 2 KiB `96e994525712e49f` | 2.386/2.465 | 3.40/3.25 | 3.323/3.473 | 3.007/3.073 | 4.569/4.329 |
+| 4 KiB repeat `44f6d889d65fcf92` | 2.300/2.356 | 4.63/4.40 | 3.286/3.469 | 3.043/3.069 | 4.670/4.401 |
+
+All three matched `cfc242aa8c12ce98` on 13,986 finalized inputs and hashes.
+At 1 KiB, host R2 candidates rose from 1,580 to 5,063 per recapture and
+changed pages from 1,133 to 2,271. Halving bytes did not offset the extra
+work. At 2 KiB the apparent R2 advantage over the first control largely
+vanished on repeat, and R1 slowed on both seats. Retain 4 KiB. These are
+profiled runs, not isolated CPU timings: correction depths vary and the
+profiler samples by page count. Before trying smaller units again, measure
+a design that avoids separate allocation and reference counting per unit.
 
 Only `trial-replay` records `replay_profile` windows (120 polls plus a final
 partial window per recorded round). The final result poll has a checkpoint
