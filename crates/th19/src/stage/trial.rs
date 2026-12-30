@@ -380,6 +380,8 @@ unsafe fn equal_page(left: *const u8, right: *const u8) -> bool {
     let mask: u32;
     // SAFETY: The caller checked both extents. Each iteration reads
     // exactly 64 unaligned bytes at offsets 0..4032 and writes no memory.
+    // Check the accumulated difference every 256 bytes. On equality both
+    // accumulators are zero again, so the next group needs no reset.
     unsafe {
         std::arch::asm!(
             "pxor xmm0, xmm0",
@@ -402,17 +404,39 @@ unsafe fn equal_page(left: *const u8, right: *const u8) -> bool {
             "por xmm0, xmm2",
             "por xmm1, xmm4",
             "add {i}, 64",
+            "test {i}, 255",
+            "jnz 2b",
+            "por xmm0, xmm1",
+            "pxor xmm2, xmm2",
+            "pcmpeqb xmm2, xmm0",
+            "pmovmskb {mask}, xmm2",
+            "cmp {mask}, 0xffff",
+            "jne 3f",
             "cmp {i}, {page}",
             "jb 2b",
-            "por xmm0, xmm1",
-            "pxor xmm1, xmm1",
-            "pcmpeqb xmm0, xmm1",
-            "pmovmskb {mask}, xmm0",
+            "3:",
             a=in(reg) left,b=in(reg) right,
-            i=inout(reg) 0usize=>_,page=const PAGE,mask=lateout(reg) mask,
+            i=inout(reg) 0usize=>_,page=const PAGE,mask=out(reg) mask,
             out("xmm0") _,out("xmm1") _,out("xmm2") _,out("xmm3") _,out("xmm4") _,out("xmm5") _,
             options(nostack, readonly),
         );
     }
     mask == 0xffff
+}
+
+#[cfg(all(test, feature = "offline-lab", windows, target_arch = "x86", target_feature = "sse2"))]
+#[test]
+fn page_compare_checks_every_unaligned_byte() {
+    let left = [0xa5u8; PAGE + 1];
+    let mut right = [0xa5u8; PAGE + 3];
+    // SAFETY: both offsets leave exactly PAGE initialized bytes.
+    let same = |bytes: &[u8; PAGE + 3]| unsafe {
+        equal_page(left[1..].as_ptr(), bytes[3..].as_ptr())
+    };
+    assert!(same(&right));
+    for i in 0..PAGE {
+        right[i + 3] ^= 1 << (i % 8);
+        assert!(!same(&right), "missed byte {i}");
+        right[i + 3] = 0xa5;
+    }
 }
