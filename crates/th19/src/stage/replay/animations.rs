@@ -73,13 +73,14 @@ fn block_written(dirty: &[bool], offset: usize) -> bool {
 // rejects the transition before any native rewind can occur.
 pub(super) fn capture(
     stage: &mut Stage,
-    prior: Option<&Stage>,
+    source: CaptureBase<'_>,
     memory: &impl GameMemory,
     manager: usize,
     live: &Allocations,
     buffer: &mut [u8],
     #[cfg(feature = "trial-replay")] mut timer: Option<&mut profile::Checkpoint>,
 ) -> Result<()> {
+    let prior = source.prior();
     manager.checked_add(LEN).ok_or("animation base overflow")?;
     #[cfg(feature = "trial-replay")]
     if let Some(t) = timer.as_mut() {
@@ -137,7 +138,15 @@ pub(super) fn capture(
                 {
                     continue;
                 }
-                if reader.same_bytes(offset, page)? {
+                // Most pages with writes on both sides differ in replay. Copy
+                // these unconditionally; writes need not change the bytes.
+                // Installation still compares non-shared pages by value.
+                let direct = matches!(source, CaptureBase::Corrected(_))
+                    && page.len() == PAGE
+                    && dirty.as_ref().is_some_and(|d| {
+                        d[offset / PAGE] && d[(offset + PAGE - 1) / PAGE]
+                    });
+                if !direct && reader.same_bytes(offset, page)? {
                     #[cfg(feature = "trial-replay")]
                     if let Some(s) = stats.as_mut() {
                         s.unchanged();
@@ -148,7 +157,7 @@ pub(super) fn capture(
                     pages::read_with_reuse(&reader, address + i * PAGE, page.len())?;
                 #[cfg(feature = "trial-replay")]
                 if let Some(s) = stats.as_mut() {
-                    s.changed(page, &next, _recycled, first);
+                    s.copied(page, &next, _recycled, first);
                     first = false;
                 }
                 region.pages[i] = next;
@@ -745,6 +754,76 @@ mod tests {
     }
 
     #[test]
+    fn corrected_sprite_pages_survive_reverted_and_partial_writes() {
+        let mut live = Allocations::default();
+        let ptr = live.allocate_pool(LEN).unwrap();
+        let manager = ptr.addr();
+        let block = manager + POOL;
+        let pool = &live.pools[&manager];
+        let memory = live.reader(manager, LEN).unwrap();
+        let round = Round {
+            address: 1,
+            frame: 90,
+            flags: layout::ROUND_ACTIVE,
+            inputs: [0; 2],
+        };
+        // SAFETY: The dedicated zeroed mapping contains the free list and
+        // all RESERVE links within the first complete group of slots.
+        unsafe {
+            ptr.add(FREE + 4).cast::<usize>().write(block + 0x634);
+            for i in 0..RESERVE {
+                let offset = POOL + i * STRIDE;
+                let link = ptr.add(offset + 0x634).cast::<usize>();
+                link.write(manager + offset);
+                link.add(1).write(manager + offset + STRIDE + 0x634);
+            }
+        }
+        let mut scratch = vec![0; BLOCK * STRIDE];
+        let mut save = |source| {
+            let mut stage = Stage::empty(round);
+            capture(
+                &mut stage,
+                source,
+                &memory,
+                manager,
+                &live,
+                &mut scratch,
+                #[cfg(feature = "trial-replay")]
+                None,
+            )
+            .unwrap();
+            stage
+        };
+        let initial = save(CaptureBase::Live(None));
+        pool.rebase(&initial, 2).unwrap();
+        let write = |offset: usize, byte| {
+            assert!(offset < BLOCK * STRIDE);
+            // SAFETY: All test offsets lie inside this mapping's first block.
+            unsafe { ptr.add(POOL + offset).write_volatile(byte) };
+        };
+        write(0, 7);
+        write(PAGE - 1, 9);
+        write(4 * PAGE, 0);
+        write(5 * PAGE - 1, 0);
+        write(BLOCK * STRIDE - 1, 11);
+        let changed = save(CaptureBase::Corrected(&initial));
+        write(0, 0);
+        write(PAGE - 1, 0);
+        let reverted = save(CaptureBase::Corrected(&changed));
+        assert!(pool.untouched(&reverted));
+        let pages = &reverted.regions[&block].pages;
+        let previous = &changed.regions[&block].pages;
+        assert_eq!(previous[0][0], 7);
+        assert_eq!(previous[0][PAGE - 1], 9);
+        assert_eq!(pages[0], initial.regions[&block].pages[0]);
+        assert!(SharedPage::ptr_eq(&pages[1], &previous[1]));
+        assert_eq!(pages[4], previous[4]);
+        assert!(!SharedPage::ptr_eq(&pages[4], &previous[4]));
+        assert_eq!(pages.last().unwrap().last(), Some(&11));
+        assert!(matches_checkpoint(&memory, &reverted, &mut scratch));
+    }
+
+    #[test]
     fn only_the_placement_draw_bit_is_ignored() {
         let mut data = vec![0u8; 0x600];
         data[..2].copy_from_slice(&7u16.to_le_bytes());
@@ -1030,7 +1109,7 @@ mod tests {
         }
         let mut stage = Stage::empty(round);
         capture(
-            &mut stage, None, &memory, manager, &live, &mut scratch,
+            &mut stage, CaptureBase::Live(None), &memory, manager, &live, &mut scratch,
             #[cfg(feature = "trial-replay")]
             None,
         ).unwrap();
@@ -1040,7 +1119,7 @@ mod tests {
         let mut next = Stage::empty(round);
         capture(
             &mut next,
-            Some(&stage),
+            CaptureBase::Corrected(&stage),
             &memory,
             manager,
             &live,
@@ -1132,7 +1211,7 @@ mod tests {
         let mut first = Stage::empty(round);
         capture(
             &mut first,
-            None,
+            CaptureBase::Live(None),
             &Fragmented(0),
             MANAGER,
             &live,
@@ -1147,7 +1226,7 @@ mod tests {
         next.update += 1;
         capture(
             &mut next,
-            Some(&first),
+            CaptureBase::Live(Some(&first)),
             &Fragmented(48 * BLOCK),
             MANAGER,
             &live,
@@ -1241,7 +1320,7 @@ mod tests {
             });
             let result = capture(
                 &mut stage,
-                None,
+                CaptureBase::Live(None),
                 &mem,
                 mem.manager,
                 &Allocations::default(),

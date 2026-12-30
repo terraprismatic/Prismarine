@@ -500,13 +500,15 @@ recapture. Each average uses its own number of sampled checkpoints. Components
 are nested in the corresponding timer, not additional costs.
 
 For sprites, `dirty` counts physical write-watch pages; `candidates` counts
-logical pages compared against the previous checkpoint. Their boundaries
-need not align. `detached` counts changed page lists, not pages. Reuse is
-recycled destinations divided by copied pages. The profiler samples the
-first changed page and every 31st thereafter per lane and window. It compares
-saved bytes (not live game memory) at 512, 1024 and 2048 byte boundaries,
-counting partial tails exactly. Avoidable bytes exclude unchanged pages
-already shared and do not predict elapsed time or metadata costs.
+logical pages considered for copying. Their boundaries need not align.
+`unchanged` counts candidates shared after comparing equal, not all equal
+contents. `detached` counts copied page lists, not pages. Reuse is recycled
+destinations divided by copied pages. The profiler samples the first copied
+page and every 31st thereafter per lane and window. It compares saved bytes
+(not live game memory) at 512, 1024 and 2048 byte boundaries, counting partial
+tails exactly. Identical copies count toward avoidable bytes but have no
+first differing chunk. Avoidable bytes exclude pages already shared and do
+not predict elapsed time or metadata costs.
 
 Paced stock Mamizou/Zanmu `5c62660c7cff9ba9` (source `08400fd4-arena`,
 base `77646b2`, control `ec1c012c129d8c5c`): raising the spare pool from
@@ -559,6 +561,41 @@ observer 12.22/24.29 ms. The source lacks forward timing. Do not infer
 which peer initiated the slowdown or attribute the residual to rendering.
 Next compare corrected ticks, lead and waits under reversed seats with
 forward timing enabled; the local paced replay did not reproduce that skew.
+
+**Direct sprite copies during correction.** Use the [native delay
+command](#native-delay-comparison) with `--input-delay 0` and `--latency-ms`
+25 or 50. Native control `c82bad5` and local variants, source `06668e5f`
+Hisami/Yachie `1dd5224a6124bfe4`. Both seats matched all 2,400 original
+finalized input pairs and world hashes in each of eight runs. Use the first
+20 full profile windows per seat, no neutral tail or drain. Times below are
+ms per checkpoint, except correction (ms per poll); blocks is part of
+recapture. Long intervals use polls 1–2400. Latency is injected each way,
+not measured RTT.
+
+| Added ms | Policy / replay | Corrected ticks | Live | Recapture | Blocks | Correction | >25 ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 25 | Control `ccd0cf384dffd0af` | 2263 | 1.432 | 1.256 | 0.455 | 1.498 | 52 |
+| 25 | Copy then compare `32371838759ebba2` | 2279 | 1.550 | 1.267 | 0.451 | 1.550 | 55 |
+| 25 | Direct both `21713ba063d8baa7` | 2262 | 1.410 | 1.210 | 0.408 | 1.482 | 50 |
+| 25 | Direct corrected `a3407e6a68875556` | 2252 | 1.435 | 1.208 | 0.407 | 1.464 | 53 |
+| 50 | Control `40e2336702703608` | 3363 | 1.455 | 1.286 | 0.469 | 2.011 | 107 |
+| 50 | Direct corrected `724588e377d6cd6a` | 3495 | 1.532 | 1.220 | 0.415 | 2.042 | 114 |
+| 50 | Direct corrected `89cec5e541c16e27` | 3335 | 1.457 | 1.257 | 0.429 | 1.987 | 105 |
+| 50 | Control `6c08435b5f2bf4e1` | 3377 | 1.437 | 1.276 | 0.469 | 2.018 | 109 |
+
+Copying into private storage before comparing every candidate did not help.
+Instead, directly save full 4 KiB sprite pages when both overlapping physical
+pages were written. This can copy identical bytes; it never assumes inequality
+at restore. Keep byte comparisons for partial coverage, tails and unwatched
+blocks, and retain the same watch baseline, intermediate checkpoints and
+verification. Limit direct copies to corrections: applying them to live frames
+increased live sprite bytes from 3.35 to 3.67 MB per capture at updates
+1801–2400. At 50 ms, pooling in both orders, corrected sprite bytes rose
+1.7% (2.466 to 2.507 MB), block time fell 10.0% and recapture fell 3.4%
+(1.281 to 1.238 ms). Correction time per poll stayed near 2.015 ms and long
+intervals were 216 vs 219. This is a component saving, not a demonstrated
+frame-rate gain. Check a second dense fixture and memory pressure before
+expanding the policy. This prefix does not reach the original R2 stop.
 
 Only `trial-replay` records `replay_profile` windows (120 polls plus a final
 partial window per recorded round). The final result poll has a checkpoint

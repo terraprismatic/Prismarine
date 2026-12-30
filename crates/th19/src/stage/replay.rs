@@ -535,11 +535,26 @@ impl<M: GameMemory> GameMemory for CaptureReader<'_, M> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CaptureBase<'a> {
+    Live(Option<&'a Stage>),
+    Corrected(&'a Stage),
+}
+
+impl<'a> CaptureBase<'a> {
+    fn prior(self) -> Option<&'a Stage> {
+        match self {
+            Self::Live(prior) => prior,
+            Self::Corrected(prior) => Some(prior),
+        }
+    }
+}
+
 fn read_stage(
     memory: &impl GameMemory,
     base: usize,
     round: Round,
-    prior: Option<&Stage>,
+    source: CaptureBase<'_>,
     tasks: &[Task],
     live: &Allocations,
     scratch: &mut Vec<u8>,
@@ -548,6 +563,7 @@ fn read_stage(
     use profile::Component;
     #[cfg(feature = "trial-replay")]
     let mut checkpoint = profile::checkpoint();
+    let prior = source.prior();
     let memory = &CaptureReader { memory, live };
     let mut stage = capture_stage(
         memory,
@@ -644,7 +660,7 @@ fn read_stage(
                 return Err("unknown animation owner");
             }
             animations::capture(
-                &mut stage, prior, memory, t.owner, live, scratch,
+                &mut stage, source, memory, t.owner, live, scratch,
                 #[cfg(feature = "trial-replay")]
                 checkpoint.as_mut(),
             )?;
@@ -815,7 +831,7 @@ impl Run {
             memory,
             base,
             round,
-            prior,
+            CaptureBase::Live(prior),
             &self.tasks,
             &live,
             &mut self.history.scratch,

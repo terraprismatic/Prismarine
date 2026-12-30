@@ -93,19 +93,19 @@ impl SpritePages {
         self.unchanged += 1;
     }
 
-    pub(super) fn changed(&mut self, old: &[u8], new: &[u8], recycled: bool, first: bool) {
+    pub(super) fn copied(&mut self, old: &[u8], new: &[u8], recycled: bool, first: bool) {
         self.candidates += 1;
         self.copied += 1;
         self.bytes += new.len() as u64;
         self.recycled += u64::from(recycled);
         self.detached += u64::from(first);
         // Sample saved bytes only; never reread the game for diagnostics.
-        if self.copied % 31 == 1
-            && let Some(i) = old.chunks(64).zip(new.chunks(64)).position(|(a, b)| a != b)
-        {
+        if self.copied % 31 == 1 {
             self.sample_bytes.record(old, new);
-            self.sampled += 1;
-            self.first_chunk_sum += i as u64;
+            if let Some(i) = old.chunks(64).zip(new.chunks(64)).position(|(a, b)| a != b) {
+                self.sampled += 1;
+                self.first_chunk_sum += i as u64;
+            }
         }
     }
 }
@@ -374,6 +374,16 @@ mod tests {
     }
 
     #[test]
+    fn equal_copies_count_bytes_but_have_no_first_difference() {
+        let mut pages = SpritePages::default();
+        pages.copied(&[0; 4096], &[0; 4096], true, true);
+        assert_eq!(pages.sample_bytes.total, 4096);
+        assert_eq!(pages.sample_bytes.changed_512, 0);
+        assert_eq!(pages.sampled, 0);
+        assert_eq!(pages.unchanged, 0);
+    }
+
+    #[test]
     fn checkpoint_samples_follow_the_outer_timer_lane() {
         begin(1);
         CHECKPOINT_ENABLED.set(false);
@@ -389,7 +399,7 @@ mod tests {
             sample.sprite_pages.unchanged();
             sample
                 .sprite_pages
-                .changed(&[0; 65], &[&[0u8; 64][..], &[1]].concat(), true, true);
+                .copied(&[0; 65], &[&[0u8; 64][..], &[1]].concat(), true, true);
             sample.switch(Component::Ecl);
             sample.switch(Component::AnimationSetup);
             sample.switch(Component::Walk);

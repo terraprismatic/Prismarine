@@ -154,10 +154,10 @@ def report_sprite_pages(lane, stats):
     rates = '  '.join(f'{field}={pages[field] / calls:.3f}' if calls else f'{field}=n/a'
                       for field in SPRITE_PAGE_COUNTS)
     reuse = f'{pages["recycled"] / pages["copied"]:.1%}' if pages['copied'] else 'n/a'
-    equality = f'{pages["unchanged"] / pages["candidates"]:.1%}' if pages['candidates'] else 'n/a'
+    shared = f'{pages["unchanged"] / pages["candidates"]:.1%}' if pages['candidates'] else 'n/a'
     chunk = f'{pages["first_chunk_sum"] / pages["sampled"]:.3f}' if pages['sampled'] else 'n/a'
     print(f'  {lane} sprite pages (per call, {calls} sampled calls): {rates}')
-    print(f'    reuse (recycled/copied)={reuse}  equality (unchanged/candidates)={equality}  '
+    print(f'    reuse (recycled/copied)={reuse}  shared (unchanged/candidates)={shared}  '
           f'average sampled chunk (zero-based 64-byte index)={chunk}')
 
 

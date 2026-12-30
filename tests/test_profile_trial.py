@@ -194,18 +194,18 @@ class ProfileTrial(unittest.TestCase):
         self.assertIn('  capture sprite pages (per call, 4 sampled calls): '
                       'dirty=6.000  candidates=4.000  unchanged=2.000  copied=2.000  bytes=8192.000  '
                       'detached=1.500  recycled=1.500  sampled=1.000\n'
-                      '    reuse (recycled/copied)=75.0%  equality (unchanged/candidates)=50.0%  '
+                      '    reuse (recycled/copied)=75.0%  shared (unchanged/candidates)=50.0%  '
                       'average sampled chunk (zero-based 64-byte index)=5.000', host)
         self.assertIn('  recapture sprite pages (per call, 1 sampled calls): '
                       'dirty=8.000  candidates=4.000  unchanged=3.000  copied=1.000  bytes=4096.000  '
                       'detached=2.000  recycled=1.000  sampled=1.000\n'
-                      '    reuse (recycled/copied)=100.0%  equality (unchanged/candidates)=75.0%  '
+                      '    reuse (recycled/copied)=100.0%  shared (unchanged/candidates)=75.0%  '
                       'average sampled chunk (zero-based 64-byte index)=0.000', host)
         self.assertNotIn('  capture sprite pages', guest)
         self.assertIn('  recapture sprite pages (per call, 0 sampled calls): '
                       'dirty=n/a  candidates=n/a  unchanged=n/a  copied=n/a  bytes=n/a  '
                       'detached=n/a  recycled=n/a  sampled=n/a\n'
-                      '    reuse (recycled/copied)=n/a  equality (unchanged/candidates)=n/a  '
+                      '    reuse (recycled/copied)=n/a  shared (unchanged/candidates)=n/a  '
                       'average sampled chunk (zero-based 64-byte index)=n/a', guest)
 
     def test_invalid_sprite_page_totals(self):
