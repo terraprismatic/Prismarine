@@ -2,9 +2,11 @@
 //! drives GGRS. The ordered channel carries setup, menus, confirmed
 //! hashes and the winner's movement after the score is locked.
 //! A separate authenticated loopback stream serves the local Steam adapter.
+mod pacing;
+use self::pacing::{InputPump, Pacer, Scheduler, stall_floor};
 use crate::rooms::{ConnectedRoom, Role};
 use bincode::Options;
-use prismarine_rollback::{Rollback, Seat, Tick, WaitRecommendations, recommended_delay};
+use prismarine_rollback::{MAX_PREDICTION, Rollback, Seat, Tick, WaitRecommendations, recommended_delay};
 use prismarine_th19::bridge::{MOVEMENT, Selection, VICTORY_TICKS};
 use prismarine_th19::{
     bridge::{Digest, LIMIT, Pick, ROUND_LIMIT, Request, Score, TEST_TICKS, VERSION, WorldCheck},
@@ -485,33 +487,45 @@ impl Trial {
         send(stream, &seed).await?;
         status("Seed agreed. Focus TH19. Held controls start on GO.".into());
         let seat = if host { Seat::Host } else { Seat::Guest };
-        let latency_ms =
-            if playback && std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1") {
-                let ms = if std::env::var("PRISMARINE_REPLAY_NO_LATENCY").as_deref() == Ok("1") {
-                    0
-                } else if let Ok(raw) = std::env::var("PRISMARINE_REPLAY_LATENCY_MS") {
-                    raw.parse::<u64>()
-                        .ok()
-                        .filter(|&n| n <= 75)
-                        .ok_or("Invalid replay latency")?
-                } else {
-                    75
-                };
-                status(format!("Replay profile: {ms} ms added each way"));
-                ms
-            } else if !self.human || self.ticks == TEST_TICKS {
-                75
-            } else {
+        let profile = playback && std::env::var("PRISMARINE_REPLAY_PROFILE").as_deref() == Ok("1");
+        let (policy, stall) = Scheduler::configure(profile, seat)?;
+        let latency_ms = if profile {
+            let ms = if std::env::var("PRISMARINE_REPLAY_NO_LATENCY").as_deref() == Ok("1") {
                 0
+            } else if let Some(raw) = (seat == Seat::Guest)
+                .then(|| std::env::var("PRISMARINE_REPLAY_GUEST_LATENCY_MS").ok())
+                .flatten()
+                .or_else(|| std::env::var("PRISMARINE_REPLAY_LATENCY_MS").ok())
+            {
+                raw.parse::<u64>()
+                    .ok()
+                    .filter(|&n| n <= 75)
+                    .ok_or("Invalid replay latency")?
+            } else {
+                75
             };
+            status(format!("Replay profile: {ms} ms added on receive"));
+            ms
+        } else if !self.human || self.ticks == TEST_TICKS {
+            75
+        } else {
+            0
+        };
+        let pump = InputPump {
+            policy,
+            ready: socket.lock().unwrap().input_ready(),
+            delivery: (latency_ms != 0).then(Default::default),
+        };
+        status(format!("Input scheduler {policy:?}   replay stall {stall}"));
         let mut session = Rollback::start(
             Timeline::default(),
             seat,
             usize::from(host),
             self.delay,
             InputSocket {
-                socket,
+                socket: socket.clone(),
                 tag,
+                delivery: pump.delivery.clone(),
                 latency: Duration::from_millis(latency_ms),
                 pending: VecDeque::new(),
             },
@@ -564,11 +578,23 @@ impl Trial {
         let mut stalls = 0;
         let mut pacing = PacingWindow::default();
         session.take_wait_recommendations();
-        let mut deadline = Instant::now();
+        socket.lock().unwrap().take_traffic();
+        let mut pacer = Pacer::default();
         let mut report_time = Instant::now();
         loop {
             let read_start = Instant::now();
-            let request: Request = read(stream).await?;
+            let request: Request = pump
+                .during(&mut session, async {
+                    let request = read(stream).await?;
+                    if stall && matches!(request, Request::Frame { .. }) {
+                        let floor = stall_floor(frame);
+                        if read_start.elapsed() < floor {
+                            tokio::time::sleep_until((read_start + floor).into()).await;
+                        }
+                    }
+                    Ok(request)
+                })
+                .await?;
             pacing.record_local_read(read_start.elapsed());
             let (hashes, end, input) = match request {
                 Request::Frame {
@@ -591,14 +617,20 @@ impl Trial {
                 let first = ledger.count[0];
                 // Send our side even when the peer's matching batch arrived first.
                 let comparison = ledger.append(0, first, &hashes, self.ticks + 18);
-                timeout(
-                    Duration::from_secs(3),
-                    room.send_trial(&Note::Hashes {
-                        first,
-                        values: hashes,
-                    }),
-                )
-                .await??;
+                let sending = Instant::now();
+                pump.during(&mut session, async {
+                    timeout(
+                        Duration::from_secs(3),
+                        room.send_trial(&Note::Hashes {
+                            first,
+                            values: hashes,
+                        }),
+                    )
+                    .await??;
+                    Ok(())
+                })
+                .await?;
+                pacing.hash_send += sending.elapsed();
                 comparison?;
             }
             while let Ok(bytes) = room.trial_messages().try_recv() {
@@ -650,15 +682,9 @@ impl Trial {
             if !room.connected() {
                 return Err("WebRTC disconnected".into());
             }
-            // TH19 handles its own 60 Hz render clock. Only add pacing when
-            // GGRS reports that this machine is leading the other player.
-            let interval = session.tick_interval();
-            if interval > Duration::from_secs_f64(1. / 60.) && deadline > Instant::now() {
-                let sleep_start = Instant::now();
-                tokio::time::sleep_until(deadline.into()).await;
-                pacing.record_sleep(sleep_start.elapsed());
-            }
-            deadline = Instant::now() + interval;
+            pacer
+                .pace(&pump, &mut session, self.delay, &mut pacing)
+                .await?;
             let start = Instant::now();
             let mut depth = 0;
             let mut wait_us = 0;
@@ -681,7 +707,10 @@ impl Trial {
                                 session.frames_ahead(), session.ping_ms()
                             ).into());
                         }
-                        sleep(Duration::from_millis(1)).await;
+                        tokio::select! {
+                            _ = sleep(Duration::from_millis(1)) => {},
+                            _ = pump.incoming(), if policy != Scheduler::Legacy => {},
+                        }
                         wait_us = start.elapsed().as_micros() as u64;
                     }
                     _ => return Err("Unexpected GGRS frame".into()),
@@ -698,14 +727,15 @@ impl Trial {
                 decision.redo.len(),
             );
             decision.warning = ledger.first.clone();
-            send(stream, &decision).await?;
+            pump.during(&mut session, send(stream, &decision)).await?;
             peak = peak.max(depth);
             stalls += u32::from(wait_us != 0);
             frame += 1;
             if frame % 60 == 0 {
                 let pacing = pacing.take(session.take_wait_recommendations());
+                let traffic = socket.lock().unwrap().take_traffic();
                 status(format!(
-                    "Frame {frame}   {:.1} Hz   RTT {} ms   delay {}   peak rollback {peak}   waits {stalls}   compared {}   mismatches {}   {pacing}",
+                    "Frame {frame}   {:.1} Hz   RTT {} ms   delay {}   peak rollback {peak}   waits {stalls}   compared {}   mismatches {}   {pacing} {traffic}",
                     60. / report_time.elapsed().as_secs_f64(),
                     session.ping_ms().unwrap_or(room.ping.as_millis()),
                     self.delay,
@@ -725,10 +755,14 @@ struct PacingWindow {
     ahead: Option<(i32, i32)>,
     sleep_calls: u32,
     sleep_elapsed: Duration,
+    requested: Duration,
+    overshoot: Duration,
+    hash_send: Duration,
     local_read: Duration,
     peak_local_read: Duration,
     wait_us: u64,
     unconfirmed: usize,
+    at_cap: usize,
     corrected: usize,
     recommendations: WaitRecommendations,
 }
@@ -741,9 +775,11 @@ impl PacingWindow {
         self.peak_local_read = self.peak_local_read.max(elapsed);
     }
 
-    fn record_sleep(&mut self, elapsed: Duration) {
+    fn record_sleep(&mut self, requested: Duration, elapsed: Duration) {
         self.sleep_calls += 1;
         self.sleep_elapsed += elapsed;
+        self.requested += requested;
+        self.overshoot += elapsed.saturating_sub(requested);
     }
 
     fn record_advance(&mut self, ahead: i32, wait_us: u64, unconfirmed: usize, corrected: usize) {
@@ -751,6 +787,7 @@ impl PacingWindow {
         self.ahead = Some((min.min(ahead), max.max(ahead)));
         self.wait_us += wait_us;
         self.unconfirmed += unconfirmed;
+        self.at_cap += usize::from(unconfirmed == MAX_PREDICTION);
         self.corrected += corrected;
     }
 
@@ -766,7 +803,7 @@ impl std::fmt::Display for PacingWindow {
         let (min, max) = self.ahead.unwrap_or_default();
         write!(
             f,
-            "ahead={min}..{max} rec={}/{} pace_calls={} pace_us={} wait_us={} unconfirmed={} corrected={} local_read_us={} peak_local_read_us={}",
+            "ahead={min}..{max} rec={}/{} pace_calls={} pace_us={} wait_us={} unconfirmed={} corrected={} local_read_us={} peak_local_read_us={} pace_requested_us={} pace_overshoot_us={} hash_send_us={} at_cap={}",
             self.recommendations.seen,
             self.recommendations.accepted,
             self.sleep_calls,
@@ -776,6 +813,10 @@ impl std::fmt::Display for PacingWindow {
             self.corrected,
             self.local_read.as_micros(),
             self.peak_local_read.as_micros(),
+            self.requested.as_micros(),
+            self.overshoot.as_micros(),
+            self.hash_send.as_micros(),
+            self.at_cap,
         )
     }
 }
@@ -809,6 +850,7 @@ struct InputSocket {
     socket: Arc<Mutex<crate::rooms::RoomSocket>>,
     tag: RoundTag,
     latency: Duration,
+    delivery: Option<Arc<Mutex<Option<Instant>>>>,
     pending: VecDeque<(Instant, (usize, ggrs::Message))>,
 }
 impl ggrs::NonBlockingSocket<usize> for InputSocket {
@@ -819,21 +861,21 @@ impl ggrs::NonBlockingSocket<usize> for InputSocket {
             .send_tagged(packet, addr, self.tag.as_bytes());
     }
     fn receive_all_messages(&mut self) -> Vec<(usize, ggrs::Message)> {
-        let messages = self
-            .socket
-            .lock()
-            .unwrap()
-            .receive_tagged(self.tag.as_bytes());
-        if self.latency.is_zero() {
-            return messages;
-        }
+        let mut socket = self.socket.lock().unwrap();
+        let Some(delivery) = &self.delivery else {
+            return socket.receive_tagged(self.tag.as_bytes());
+        };
+        // Start the synthetic transit clock at the callback, not when a
+        // particular scheduler happens to poll. Otherwise A/B changes the link.
+        socket.drain_tagged(self.tag.as_bytes(), |arrival, packet| {
+            self.pending.push_back((arrival + self.latency, packet));
+        });
         let now = Instant::now();
-        let due = now + self.latency;
-        self.pending.extend(messages.into_iter().map(|p| (due, p)));
         let mut ready = Vec::new();
         while self.pending.front().is_some_and(|(at, _)| *at <= now) {
             ready.push(self.pending.pop_front().unwrap().1);
         }
+        *delivery.lock().unwrap() = self.pending.front().map(|item| item.0);
         ready
     }
 }
@@ -1117,9 +1159,9 @@ mod tests {
         window.record_local_read(Duration::from_micros(34));
         window.record_local_read(Duration::from_micros(12));
         window.record_advance(-2, 0, 0, 1);
-        window.record_sleep(Duration::from_nanos(1_600));
-        window.record_sleep(Duration::from_nanos(2_600));
-        window.record_advance(-5, 12, 3, 2);
+        window.record_sleep(Duration::from_nanos(600), Duration::from_nanos(1_600));
+        window.record_sleep(Duration::from_nanos(3_600), Duration::from_nanos(2_600));
+        window.record_advance(-5, 12, 8, 2);
         window.record_advance(-3, 8, 2, 0);
         let summary = window.take(WaitRecommendations {
             seen: 3,
@@ -1127,14 +1169,14 @@ mod tests {
         });
         assert_eq!(
             summary.to_string(),
-            "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=5 corrected=3 local_read_us=46 peak_local_read_us=34"
+            "ahead=-5..-2 rec=3/1 pace_calls=2 pace_us=4 wait_us=20 unconfirmed=10 corrected=3 local_read_us=46 peak_local_read_us=34 pace_requested_us=4 pace_overshoot_us=1 hash_send_us=0 at_cap=1"
         );
 
         window.record_advance(2, 0, 0, 0);
         let summary = window.take(WaitRecommendations::default());
         assert_eq!(
             summary.to_string(),
-            "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0 local_read_us=0 peak_local_read_us=0"
+            "ahead=2..2 rec=0/0 pace_calls=0 pace_us=0 wait_us=0 unconfirmed=0 corrected=0 local_read_us=0 peak_local_read_us=0 pace_requested_us=0 pace_overshoot_us=0 hash_send_us=0 at_cap=0"
         );
     }
 
@@ -1700,6 +1742,11 @@ mod integration {
                     " wait_us=",
                     " unconfirmed=",
                     " corrected=",
+                    " at_cap=",
+                    " pace_requested_us=",
+                    " pace_overshoot_us=",
+                    " rtc_rx_packets=",
+                    " rtc_tx_send_errors=",
                 ] {
                     assert!(line.contains(label), "Missing {label} in {line}");
                 }

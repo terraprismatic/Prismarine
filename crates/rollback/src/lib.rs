@@ -143,6 +143,17 @@ impl WaitRecommendations {
     }
 }
 
+// A lead estimate can be stale or reflect asymmetric transit. Require
+// pressure beyond the ordinary in-flight inputs as well. Pending counts
+// prior updates only; input delay already covers part of the transit time.
+fn under_pressure(pending: Frame, delay: u8, stats: ggrs::NetworkStats) -> bool {
+    let transit = (stats.ping * FPS as u128).div_ceil(2000);
+    pending > 0
+        && stats.local_frames_behind < 0
+        && stats.remote_frames_behind >= 0
+        && pending as u128 + u128::from(delay) >= transit
+}
+
 pub struct Rollback<S: Simulation, A: Clone + Eq + std::hash::Hash + std::fmt::Debug + 'static> {
     game: S,
     session: P2PSession<Rules<S::Snapshot, A>>,
@@ -223,6 +234,17 @@ where
         self.session.frames_ahead()
     }
 
+    /// Unlike the averaged lead, the confirmed frontier moves as soon as we
+    /// service an incoming packet, even before the next game advance.
+    pub fn should_trim_lead(&self, delay: u8) -> bool {
+        let pending = self.session.current_frame() - 1 - self.session.confirmed_frame();
+        self.frames_ahead() > 0
+            && self
+                .session
+                .network_stats(1 - self.seat.local())
+                .is_ok_and(|stats| under_pressure(pending, delay, stats))
+    }
+
     /// Spread a clock correction over multiple renders. Never skip a burst
     /// of local inputs in response to a timing advisory. Packet-only tests
     /// advance on an external, shared clock and do not use this interval.
@@ -248,8 +270,8 @@ where
         result
     }
 
-    /// Exchange neutral wire inputs before gameplay. The peers can wait
-    /// for the start barrier without sampling either player's first input.
+    /// Exchange neutral wire inputs before gameplay. After synchronization,
+    /// service incoming traffic without submitting or advancing game input.
     pub fn poll_synchronization(&mut self) -> Result<bool, RollbackError> {
         if self.ended {
             return Err(RollbackError::Disconnected);
@@ -453,6 +475,28 @@ pub fn packet_codec() -> impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pacing_stops_on_recovery_even_with_a_stale_positive_lead() {
+        let mut stats = ggrs::NetworkStats {
+            ping: 50,
+            local_frames_behind: -2,
+            remote_frames_behind: 1,
+            ..Default::default()
+        };
+        assert!(under_pressure(8, 0, stats));
+        assert!(under_pressure(2, 0, stats));
+        assert!(!under_pressure(1, 0, stats));
+        assert!(under_pressure(1, 1, stats));
+        assert!(!under_pressure(0, 2, stats));
+        assert!(!under_pressure(-1, 2, stats));
+        stats.remote_frames_behind = -1;
+        assert!(!under_pressure(5, 0, stats));
+        stats.remote_frames_behind = 0;
+        assert!(under_pressure(5, 0, stats));
+        stats.local_frames_behind = 0;
+        assert!(!under_pressure(5, 0, stats));
+    }
 
     #[test]
     fn wait_recommendations_count_rejections_and_reset() {

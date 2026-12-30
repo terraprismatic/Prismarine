@@ -1,15 +1,16 @@
 //! Room signaling and peer compatibility exchange over WebRTC.
 
+use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use bincode::Options;
 use futures_util::{SinkExt, StreamExt};
 use ggrs::{Message, NonBlockingSocket};
 use prismarine_rollback::{MAX_INPUT_PACKET, packet_codec};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{
     Message as WsMessage, client::IntoClientRequest, protocol::WebSocketConfig,
 };
@@ -27,7 +28,6 @@ use webrtc::stats::StatsReportType;
 use crate::compatibility::{Manifest, Mismatch};
 use crate::lobby::{self, Entry, Listing, RoomPlan};
 use prismarine_th19::versus::{FULL_ROSTER, Rules};
-use std::time::Instant;
 
 pub const DEFAULT_SIGNAL_URL: &str = "ws://127.0.0.1:7341/v1/signal";
 pub const ROOM_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -425,10 +425,12 @@ async fn connect_peer(
     // even bound the SCTP stream. Use WebRTC's in-band channel open so the
     // first packet on each stream is DCEP, never the peer's manifest.
     let (control_send, mut messages) = mpsc::channel(128);
-    let (send_game, mut game_outgoing) = mpsc::channel::<Vec<u8>>(32);
+    let (send_game, game_outgoing) = mpsc::channel(32);
     let (game_incoming, receive_game) = mpsc::channel(32);
     let active = Arc::new(AtomicBool::new(false));
     let input_active = Arc::clone(&active);
+    let shared_traffic = Arc::new(SharedTraffic::default());
+    let input_traffic = Arc::clone(&shared_traffic);
     let (opened, mut channels) = mpsc::channel(2);
     let attach = move |channel: Arc<RTCDataChannel>| {
         let opened = opened.clone();
@@ -455,13 +457,16 @@ async fn connect_peer(
             {
                 let sender = game_incoming.clone();
                 let active = input_active.clone();
+                let traffic = Arc::clone(&input_traffic);
                 channel.on_message(Box::new(move |message| {
+                    let queued_at = Instant::now();
                     let queue = sender.clone();
                     let accept_input = active.load(Ordering::Acquire);
+                    let traffic = Arc::clone(&traffic);
                     Box::pin(async move {
                         if accept_input && message.data.len() <= MAX_INPUT_PACKET + size_of::<u64>()
                         {
-                            let _ = queue.try_send(message.data.to_vec());
+                            traffic.enqueue_input(&queue, &message.data, queued_at);
                         }
                     })
                 }));
@@ -547,13 +552,11 @@ async fn connect_peer(
         },
     )
     .await??;
-    tokio::spawn(async move {
-        while let Some(packet) = game_outgoing.recv().await {
-            if game.send(&packet.into()).await.is_err() {
-                break;
-            }
-        }
-    });
+    tokio::spawn(send_game_packets(
+        game,
+        game_outgoing,
+        Arc::clone(&shared_traffic),
+    ));
 
     let json = serde_json::to_string(&Hello {
         manifest: manifest.clone(),
@@ -676,6 +679,8 @@ async fn connect_peer(
             send: send_game,
             receive: receive_game,
             active,
+            shared_traffic,
+            traffic: RoomTraffic::default(),
         }),
     })
 }
@@ -801,11 +806,86 @@ async fn timed<F: Future>(
         .map_err(|_| RoomError::Timeout(reason))
 }
 
+struct TimedPacket {
+    data: Vec<u8>,
+    queued_at: Instant,
+}
+
+#[derive(Default)]
+struct SharedTraffic {
+    input_ready: Arc<Notify>,
+    incoming_drops: AtomicU64,
+    send_errors: AtomicU64,
+    outgoing_peak_us: AtomicU64,
+}
+
+impl SharedTraffic {
+    fn enqueue_input(&self, queue: &mpsc::Sender<TimedPacket>, data: &[u8], queued_at: Instant) {
+        let packet = TimedPacket {
+            data: data.to_vec(),
+            queued_at,
+        };
+        if queue.try_send(packet).is_ok() {
+            self.input_ready.notify_one();
+        } else {
+            self.incoming_drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+async fn send_game_packets(
+    game: Arc<RTCDataChannel>,
+    mut queue: mpsc::Receiver<TimedPacket>,
+    traffic: Arc<SharedTraffic>,
+) {
+    while let Some(packet) = queue.recv().await {
+        let data = packet.data.into();
+        let queue_us = packet.queued_at.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        traffic
+            .outgoing_peak_us
+            .fetch_max(queue_us, Ordering::Relaxed);
+        if game.send(&data).await.is_err() {
+            traffic.send_errors.fetch_add(1, Ordering::Relaxed);
+            break;
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RoomTraffic {
+    received: u64,
+    incoming_queue_total: Duration,
+    incoming_queue_max: Duration,
+    incoming_drops: u64,
+    outgoing_drops: u64,
+    send_errors: u64,
+    outgoing_peak_us: u64,
+}
+
+impl fmt::Display for RoomTraffic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "rtc_rx_packets={} rtc_rx_queue_total_us={} rtc_rx_queue_max_us={} \
+             rtc_rx_queue_drops={} rtc_tx_queue_drops={} rtc_tx_send_errors={} rtc_tx_queue_peak_us={}",
+            self.received,
+            self.incoming_queue_total.as_micros(),
+            self.incoming_queue_max.as_micros(),
+            self.incoming_drops,
+            self.outgoing_drops,
+            self.send_errors,
+            self.outgoing_peak_us,
+        )
+    }
+}
+
 pub struct RoomSocket {
     remote: usize,
-    send: mpsc::Sender<Vec<u8>>,
-    receive: mpsc::Receiver<Vec<u8>>,
+    send: mpsc::Sender<TimedPacket>,
+    receive: mpsc::Receiver<TimedPacket>,
     active: Arc<AtomicBool>,
+    shared_traffic: Arc<SharedTraffic>,
+    traffic: RoomTraffic,
 }
 
 impl Drop for RoomSocket {
@@ -815,6 +895,23 @@ impl Drop for RoomSocket {
 }
 
 impl RoomSocket {
+    /// A coalescing wake-up hint: drain the incoming queue when notified.
+    pub(crate) fn input_ready(&self) -> Arc<Notify> {
+        Arc::clone(&self.shared_traffic.input_ready)
+    }
+
+    /// Take and reset local gameplay transport stats. Asynchronous counters
+    /// are reset independently; events racing the snapshot can land in either window.
+    pub(crate) fn take_traffic(&mut self) -> RoomTraffic {
+        let shared = &self.shared_traffic;
+        RoomTraffic {
+            incoming_drops: shared.incoming_drops.swap(0, Ordering::Relaxed),
+            send_errors: shared.send_errors.swap(0, Ordering::Relaxed),
+            outgoing_peak_us: shared.outgoing_peak_us.swap(0, Ordering::Relaxed),
+            ..std::mem::take(&mut self.traffic)
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn queued_packets(&self) -> usize {
         self.receive.len()
@@ -827,23 +924,43 @@ impl RoomSocket {
             && let Ok(mut packet) = packet_codec().serialize(message)
         {
             packet.splice(..0, tag.iter().copied());
-            let _ = self.send.try_send(packet);
+            let packet = TimedPacket {
+                data: packet,
+                queued_at: Instant::now(),
+            };
+            if self.send.try_send(packet).is_err() {
+                self.traffic.outgoing_drops = self.traffic.outgoing_drops.saturating_add(1);
+            }
         }
     }
 
     pub(crate) fn receive_tagged(&mut self, tag: &[u8]) -> Vec<(usize, Message)> {
         let mut messages = Vec::new();
+        self.drain_tagged(tag, |_, message| messages.push(message));
+        messages
+    }
+
+    pub(crate) fn drain_tagged(
+        &mut self,
+        tag: &[u8],
+        mut receive: impl FnMut(Instant, (usize, Message)),
+    ) {
         while let Ok(packet) = self.receive.try_recv() {
-            let Some(data) = packet.strip_prefix(tag) else {
+            // Count transport datagrams, even if the round tag or payload is rejected.
+            let residence = packet.queued_at.elapsed();
+            self.traffic.received = self.traffic.received.saturating_add(1);
+            self.traffic.incoming_queue_total =
+                self.traffic.incoming_queue_total.saturating_add(residence);
+            self.traffic.incoming_queue_max = self.traffic.incoming_queue_max.max(residence);
+            let Some(data) = packet.data.strip_prefix(tag) else {
                 continue;
             };
             if data.len() <= MAX_INPUT_PACKET
                 && let Ok(message) = packet_codec().deserialize(data)
             {
-                messages.push((self.remote, message));
+                receive(packet.queued_at, (self.remote, message));
             }
         }
-        messages
     }
 }
 
@@ -863,6 +980,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use futures_util::FutureExt;
     use hmac::{Hmac, Mac};
     use sha1::Sha1;
     use webrtc::turn::auth::{AuthHandler, generate_auth_key};
@@ -874,6 +992,129 @@ mod tests {
 
     use crate::compatibility::{Fingerprint, PROTOCOL_REVISION, SIMULATION_REVISION};
     use crate::room_server::{ServerConfig, TurnConfig, router};
+
+    fn gameplay_queues(
+        capacity: usize,
+    ) -> (
+        RoomSocket,
+        mpsc::Sender<TimedPacket>,
+        mpsc::Receiver<TimedPacket>,
+    ) {
+        let (send, outgoing) = mpsc::channel(capacity);
+        let (incoming, receive) = mpsc::channel(capacity);
+        (
+            RoomSocket {
+                remote: 1,
+                send,
+                receive,
+                active: Arc::new(AtomicBool::new(true)),
+                shared_traffic: Arc::new(SharedTraffic::default()),
+                traffic: RoomTraffic::default(),
+            },
+            incoming,
+            outgoing,
+        )
+    }
+
+    fn sync_request() -> Message {
+        serde_json::from_value(serde_json::json!({
+            "header": {"magic": 1}, "body": {"SyncRequest": {"random_request": 42}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn traffic_counts_dequeued_datagrams_and_resets() {
+        let (mut socket, incoming, _) = gameplay_queues(3);
+        let traffic = Arc::clone(&socket.shared_traffic);
+        let message = sync_request();
+        let mut valid = b"tag".to_vec();
+        valid.extend(packet_codec().serialize(&message).unwrap());
+        let older = Duration::from_millis(20);
+        let newer = Duration::from_millis(10);
+        let now = Instant::now();
+        traffic.enqueue_input(&incoming, &valid, now - older);
+        traffic.enqueue_input(&incoming, b"stale", now - newer);
+        traffic.enqueue_input(&incoming, b"tag", now);
+        assert_eq!(socket.take_traffic(), RoomTraffic::default());
+
+        assert_eq!(socket.receive_tagged(b"tag"), vec![(1, message)]);
+        let window = socket.take_traffic();
+        assert_eq!(window.received, 3);
+        assert!(window.incoming_queue_max >= older);
+        assert!(window.incoming_queue_total >= window.incoming_queue_max + newer);
+        assert_eq!(socket.take_traffic(), RoomTraffic::default());
+        assert_eq!(
+            window.to_string(),
+            format!(
+                "rtc_rx_packets=3 rtc_rx_queue_total_us={} rtc_rx_queue_max_us={} \
+                 rtc_rx_queue_drops=0 rtc_tx_queue_drops=0 rtc_tx_send_errors=0 rtc_tx_queue_peak_us=0",
+                window.incoming_queue_total.as_micros(),
+                window.incoming_queue_max.as_micros(),
+            ),
+        );
+    }
+
+    #[test]
+    fn input_ready_retains_a_permit_only_for_successful_enqueue() {
+        let (mut socket, incoming, _) = gameplay_queues(2);
+        let ready = socket.input_ready();
+        let traffic = Arc::clone(&socket.shared_traffic);
+        assert_eq!(ready.notified().now_or_never(), None);
+        traffic.enqueue_input(&incoming, b"first", Instant::now());
+        traffic.enqueue_input(&incoming, b"second", Instant::now());
+        assert_eq!(ready.notified().now_or_never(), Some(()));
+        assert_eq!(ready.notified().now_or_never(), None);
+
+        traffic.enqueue_input(&incoming, b"full", Instant::now());
+        assert_eq!(ready.notified().now_or_never(), None);
+        socket.receive.close();
+        traffic.enqueue_input(&incoming, b"closed", Instant::now());
+        assert_eq!(ready.notified().now_or_never(), None);
+        assert_eq!(socket.take_traffic().incoming_drops, 2);
+        assert_eq!(socket.take_traffic(), RoomTraffic::default());
+    }
+
+    #[tokio::test]
+    async fn traffic_tracks_outgoing_queue_drops_peak_and_send_failure() {
+        let (mut socket, _, outgoing) = gameplay_queues(2);
+        let peer = APIBuilder::new()
+            .build()
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap();
+        // This channel has not negotiated with a peer, so sending fails.
+        let game = peer.create_data_channel("test", None).await.unwrap();
+        let queued_for = Duration::from_millis(10);
+        let message = sync_request();
+        socket
+            .send
+            .try_send(TimedPacket {
+                data: packet_codec().serialize(&message).unwrap(),
+                queued_at: Instant::now() - queued_for,
+            })
+            .unwrap_or_else(|_| panic!("outgoing queue starts empty"));
+        socket.send_tagged(&message, &1, b"tag");
+        socket.send_tagged(&message, &0, b"tag"); // Wrong address is not a queue drop.
+        socket.send_tagged(&message, &1, b"tag"); // Full queue.
+        let before_send = socket.take_traffic();
+        assert_eq!(before_send.outgoing_drops, 1);
+        assert_eq!(before_send.outgoing_peak_us, 0);
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            send_game_packets(game, outgoing, Arc::clone(&socket.shared_traffic)),
+        )
+        .await
+        .expect("send failure stops the worker");
+        socket.send_tagged(&message, &1, b"tag"); // Closed queue after worker exits.
+        let window = socket.take_traffic();
+        assert_eq!(window.outgoing_drops, 1);
+        assert_eq!(window.send_errors, 1);
+        assert!(u128::from(window.outgoing_peak_us) >= queued_for.as_micros());
+        assert_eq!(socket.take_traffic(), RoomTraffic::default());
+        peer.close().await.unwrap();
+    }
 
     struct EphemeralAuth(String);
 
@@ -980,11 +1221,21 @@ mod tests {
         })
         .await
         .expect("relay handshake completed");
-        let host = host.unwrap();
-        let guest = guest.unwrap();
+        let mut host = host.unwrap();
+        let mut guest = guest.unwrap();
         assert_eq!(host.route, Route::Relayed);
         assert_eq!(guest.peer_manifest, manifest);
         assert!(guest.compatibility.is_ok());
+        let mut receiver = guest.take_game_socket().unwrap();
+        let mut sender = host.take_game_socket().unwrap();
+        let ready = receiver.input_ready();
+        let message = sync_request();
+        sender.send_tagged(&message, &1, b"tag");
+        tokio::time::timeout(Duration::from_secs(5), ready.notified())
+            .await
+            .expect("game packet enqueued over TURN");
+        assert_eq!(receiver.receive_tagged(b"tag"), vec![(0, message)]);
+        assert_eq!(receiver.take_traffic().received, 1);
         host.close().await;
         guest.close().await;
         server.abort();

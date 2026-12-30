@@ -84,10 +84,22 @@ and frame, not the two machines' wall clocks.
 - `ahead=min..max` samples the signed GGRS estimate after each advance.
   Positive means this seat is estimated ahead. GGRS 0.13 averages 30 samples
   and recommends waiting at a lead of at least three frames. `rec=seen/accepted`
-  counts the advisories delivered and those passing Prismarine's sign check.
+  counts the advisories delivered and those passing the legacy sign check.
+  The balanced native scheduler uses neither the advisory nor its 48-tick
+  timer; see [one-sided stalls](#one-sided-stalls). The pacing lab's
+  `current` remains the historical control, not the new live policy.
 - `pace_calls` and `pace_us` count and time actual pacing sleeps. An accepted
   advisory does not guarantee a sleep if TH19 already missed the deadline.
+  `pace_requested_us` sums the intended holds, `pace_overshoot_us` sums
+  positive wake lateness. A hold can also end early on an incoming input.
   `wait_us` totals time in the separate input-wait path (`waits` counts polls).
+  Count both paths when evaluating a change, not just blocked advances.
+- `hash_send_us` measures time sending the ordered check batches. `rtc_rx_packets`
+  counts dequeued datagrams before tag checks; `rtc_rx_queue_total_us` and
+  `rtc_rx_queue_max_us` measure local callback-to-dequeue residence, not
+  Internet delay. `rtc_tx_queue_peak_us` ends at the start of WebRTC send.
+  Check `rtc_rx_queue_drops`, `rtc_tx_queue_drops` and `rtc_tx_send_errors`
+  separately. They cannot detect packet loss beyond these local queues.
 - `local_read_us` and `peak_local_read_us` measure total and longest wall
   time spent reading the next local TH19 request, including scheduling,
   IPC and decoding. A spike with low `pace_us` and `wait_us` points to
@@ -97,7 +109,8 @@ and frame, not the two machines' wall clocks.
   after each advance. Divide by 60 for a mean. Unlike compact-log prior
   backlog this distinguishes zero from one outstanding tick. `corrected`
   sums ticks requested for replay; the native `network_corrected` events
-  establish which passes were actually adopted.
+  establish which passes were actually adopted. `at_cap` counts advances
+  ending at eight outstanding inputs, not blocked retries or eight-tick rewinds.
 
 ## Multi-match sessions
 
@@ -399,7 +412,7 @@ the trajectory (e.g. `e57f8d584ad1f0f2` and `5c62660c7cff9ba9`).
 Native `930fe25`, Hisami/Yachie `06668e5f` match `1dd5224a6124bfe4`.
 All ten capped runs matched the requested original inputs and world hashes
 on both seats. This does not exercise the original round-two allocator stop.
-Added latency starts when the launcher polls each incoming input packet,
+In these historical runs added latency started at the launcher's first poll,
 not at transmission. With 25 ms per direction GGRS reported 66–100 ms RTT
 in the longer runs; do not interpret this as a controlled 50 ms RTT link.
 
@@ -432,6 +445,101 @@ zero without improving throughput. One frame costs about 16.7 ms at 60 Hz;
 these runs measure simulation timing, not physical input latency. Keep live
 defaults unchanged. Next compare manual 0/1 on separate PCs under real
 jitter, recording both responsiveness and late-frame counts.
+
+### One-sided stalls
+
+`08400fd4-arena`, session `155eac2013d2c5f2`: in Mamizou/Zanmu
+`5c62660c7cff9ba9` R1 updates 7261–7320 the guest slowed to 33.4 Hz without
+rewinds, input waits or pacing. The host replayed 117 ticks. In the next 60
+updates the host spent 667 ms in 45 pacing sleeps while its estimated lead
+went as low as −5. That is elapsed sleep, not necessarily added wall time.
+This is evidence of a reversal, not a recurring chain of alternating stalls.
+The recordings do not identify what stalled the guest in the first place.
+
+The legacy launcher only serviced GGRS on native dispatch and prediction
+waits during gameplay. A wait advisory could extend the submission interval
+for 48 updates even after the lead reversed. A slow producer could also leave
+the other seat pinned at eight outstanding inputs well after recovering:
+when each new packet lets exactly one new dispatch through, neither clock
+closes the gap. Sub-millisecond nudges alone can disappear inside TH19's
+own frame limiter.
+
+Native rooms now use **balanced**. While waiting on a native request, reply
+or hash send, service gameplay notifications and poll at least every 50 ms
+when scheduled. Never restart a partial IPC read, submit new controls or
+advance gameplay in that path. Before submitting, refresh the remote inputs.
+Only pace a positive averaged GGRS lead when the local estimate is ahead,
+the remote report is not opposed, and prior outstanding inputs are positive
+and together with delay cover at least `ceil(RTT_ms × 60 / 2000)` ticks.
+This estimates pressure, not synchronized clocks. Target the previous
+submission deadline plus one frame and up to 6 ms extra. Stop on recovery,
+including mid-hold on a packet, and skip expired deadlines. TH19 still
+samples once per dispatch. No change to delay negotiation, predictions,
+eight-frame limit, checkpoint checks, or wire format.
+
+```sh
+PRISMARINE_ENEMY_ARENA=1 PRISMARINE_REPLAY_PROFILE_CHECKPOINTS=1 python -B scripts/replay-trial.py target/continuous-analysis/155eac2013d2c5f2/06d91479b66a00d8-logs-host.zip target/continuous-analysis/155eac2013d2c5f2/06d91479b66a00d8-logs-guest.zip --game target/phase1-clean-13922 --profile --prefix 1080 --latency-ms 25 --stall-seat guest --scheduler balanced
+```
+
+Repeat with `legacy` (old dispatch/pacing), `pump` (service packets but
+retain old pacing), switch the stalled seat, and omit `--stall-seat` for a
+clean control. The paced prefix test floors the selected seat's native
+request time at 100 ms on zero-based poll 60 of each 360, 19 ms on 61–179,
+and leaves 180–359 free to recover. This delays availability, not the game
+simulation itself. All policies now start artificial transit at the WebRTC
+receive callback, **not first poll**. `--guest-latency-ms` overrides the
+receiver delay on the guest; use 10/40 and 40/10 to reverse the link. Do
+not compare older latency experiments directly to this harness.
+
+Local tests on `b174ff1` plus scheduler changes, Reimu/Marisa
+`06d91479b66a00d8`, 25 ms added per direction, delay 0. Two trials per
+stall direction per policy, opposite orders. Each column pools 8,640 seat
+updates. All matched both source seats through update 1,080. Use polls
+0–1079 for work and 1–1080 for intervals. Exclude neutral tail and drain.
+Count `i + 1 - confirmed[seat] == 8` on successful native polls at index `i`;
+check each 60-update sum of outstanding inputs against `unconfirmed`.
+
+| Both seats | Legacy | Balanced |
+|---|---:|---:|
+| Replayed ticks | 3,329 | 2,580 |
+| At eight outstanding, slow / recovery | 1,345 / 299 | 99 / 0 |
+| Advances with input waits | 1,405 | 7 |
+| Input wait + pacing (s) | 17.645 + 10.466 | 0.033 + 21.801 |
+| Intervals over 25 ms | 241 | 174 |
+| Pooled Hz | 55.26 | 55.31 |
+
+Guest stalled: `a746f2fc6e93f523`, `ee06e9194aa6f0e2` vs
+`11c14cfd987090aa`, `82784710953a4539`. Host stalled: `f77038f784dfc736`,
+`17eb71e2306e29f7` vs `f091a17beebf4a1f`, `db80299d12ac67d0`.
+Pump alone (`f18d66634ff0961d`, guest stalled) lowered guest receive queue
+residence from 13.6 ms to 0.046 ms but left 986 vs 988 total replay ticks.
+The useful change was pacing on fresh pressure, not just faster ACKs.
+Pacing replaces some hard waiting; neither can raise the slower PC's ceiling.
+
+Additional paired checks, both seats pooled, one run per cell. Each matched
+its reference inputs and worlds; numbers below are **not** Internet results.
+RM = Reimu/Marisa above. HY = Hisami/Yachie `06668e5f` `1dd5224a6124bfe4`.
+All use delay zero except the final row. Latency is added ms at host/guest.
+
+| Prefix / stall / latency | Legacy → balanced replay IDs | Replay ticks | >25 ms |
+|---|---|---:|---:|
+| RM 1080 / none / 25:25 | `ee03ef7eb6735e58` → `4620fd664d3953d5` | 595 → 595 | 1 → 1 |
+| RM 1080 / none / 10:40 | `87ff67229d589441` → `507dd1f9dadc2e72` | 553 → 553 | 1 → 1 |
+| RM 1080 / none / 40:10 | `f46ae075bba78775` → `95aba18d08be2157` | 634 → 635 | 2 → 1 |
+| RM 1080 / guest / 0:0 | `48a0a00e5a07473f` → `adcc559cf38ba568` | 872 → 314 | 76 → 47 |
+| Mamizou/Zanmu 1080 / guest / 25:25 | `a64e837d32fb24c3` → `da3828cdc945385f` | 1111 → 734 | 83 → 47 |
+| HY 2400 / none / 50:50 | `bd0cb397be34c118` → `58f5bc7c0ff0fa2c` | 3109 → 3048 | 101 → 97 |
+| HY 2400 / guest / 25:25 | `511f803608413975` → `d4d7c159fa30d547` | 2528 → 1974 | 219 → 197 |
+| HY 1080 / guest / 25:25, delay 1 | `38db906b6653a710` → `62955ce4d2f5be30` | 1019 → 522 | 71 → 56 |
+
+Mamizou/Zanmu uses the combined standalone `7f51a4e4ad48d194` archive
+twice. The Internet rematch started with enemy counters `[69140,3605]`,
+not standalone `[65545,10]`; the strict original-source check correctly
+rejected `da3828cdc945385f` at setup. Both runs matched the standalone
+reference instead. On dense HY the guest's long intervals rose 28 → 48
+while the host's fell 191 → 149. Check both seats, not just pooled totals.
+Next: repeat on separate PCs, reverse seats, compare `at_cap`, long intervals,
+queue residence, total waits plus pacing, and perceived control response.
 
 ### Batch runner
 

@@ -170,8 +170,23 @@ def hold_p2_direction(tape, start, stop, direction, *, unfocus=False):
     print(f"Modified round 1 P2 movement: {direction} on indices [{start}, {stop}), {focus}")
 
 
+STALL_SEATS = ('host', 'guest')
+SCHEDULERS = ('legacy', 'pump', 'balanced')
+
+
 def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latency=False,
-               latency_ms=None, input_delay=0):
+               latency_ms=None, input_delay=0, stall_seat=None, scheduler=None, guest_latency_ms=None):
+    if stall_seat is not None and stall_seat not in STALL_SEATS:
+        raise ValueError('Invalid replay stall seat')
+    if scheduler is not None and scheduler not in SCHEDULERS:
+        raise ValueError('Invalid replay scheduler')
+    if (stall_seat is not None or scheduler is not None) and not profile:
+        raise ValueError('--stall-seat and --scheduler require --profile')
+    if guest_latency_ms is not None:
+        if latency_ms is None or not profile:
+            raise ValueError('--guest-latency-ms requires --latency-ms and --profile')
+        if not 0 <= guest_latency_ms <= 75:
+            raise ValueError('Invalid guest latency override')
     if (latency_ms is not None or input_delay) and not profile:
         raise ValueError('Replay timing override requires --profile')
     if latency_ms is not None and (no_added_latency or not 0 <= latency_ms <= 75):
@@ -187,15 +202,22 @@ def replay_env(*, isolated=False, uncapped=False, profile=False, no_added_latenc
            and k.upper() not in ("PRISMARINE_LOADING_TEST", "PRISMARINE_REPLAY_UNCAPPED",
                                  "PRISMARINE_POST_MATCH", "PRISMARINE_REPLAY_PROFILE",
                                  "PRISMARINE_REPLAY_NO_LATENCY", "PRISMARINE_REPLAY_LATENCY_MS",
-                                 "PRISMARINE_REPLAY_DELAY")}
+                                 "PRISMARINE_REPLAY_DELAY", "PRISMARINE_REPLAY_STALL_SEAT",
+                                 "PRISMARINE_REPLAY_SCHEDULER", "PRISMARINE_REPLAY_GUEST_LATENCY_MS")}
     if uncapped:
         env["PRISMARINE_REPLAY_UNCAPPED"] = "1"
     if profile:
         env["PRISMARINE_REPLAY_PROFILE"] = "1"
     if latency_ms is not None:
         env['PRISMARINE_REPLAY_LATENCY_MS'] = str(latency_ms)
+    if guest_latency_ms is not None:
+        env['PRISMARINE_REPLAY_GUEST_LATENCY_MS'] = str(guest_latency_ms)
     if input_delay:
         env['PRISMARINE_REPLAY_DELAY'] = str(input_delay)
+    if stall_seat is not None:
+        env['PRISMARINE_REPLAY_STALL_SEAT'] = stall_seat
+    if scheduler is not None:
+        env['PRISMARINE_REPLAY_SCHEDULER'] = scheduler
     if no_added_latency:
         env["PRISMARINE_REPLAY_NO_LATENCY"] = "1"
     return env
@@ -254,11 +276,17 @@ def post_match_report(archive):
 
 
 def run(game, picks, tape, loading_test=None, *, uncapped=False, post_match=None,
-        profile=False, no_added_latency=False, prefix_source=None, latency_ms=None, input_delay=0):
+        profile=False, no_added_latency=False, prefix_source=None, latency_ms=None, input_delay=0,
+        stall_seat=None, scheduler=None, guest_latency_ms=None):
+    if guest_latency_ms is not None and prefix_source is None:
+        raise ValueError('--guest-latency-ms requires --prefix')
     if input_delay and prefix_source is None:
         raise ValueError('--input-delay requires --prefix')
+    if (stall_seat is not None or scheduler is not None) and prefix_source is None:
+        raise ValueError('--stall-seat and --scheduler require --prefix')
     env = replay_env(uncapped=uncapped, profile=profile, no_added_latency=no_added_latency,
-                     latency_ms=latency_ms, input_delay=input_delay)
+                     latency_ms=latency_ms, input_delay=input_delay, stall_seat=stall_seat,
+                     scheduler=scheduler, guest_latency_ms=guest_latency_ms)
     target = build(game, env=replay_env())
     out = Path(tempfile.mkdtemp(dir=target, prefix="trial-replay-"))
     print(f"Local replay directory {out}", flush=True)
@@ -302,8 +330,15 @@ def main(argv=None):
     latency.add_argument('--no-added-latency', action='store_true', help='same as --latency-ms 0')
     latency.add_argument('--latency-ms', type=int, choices=range(76), metavar='MS',
                          help='profile with 0–75 ms added each way to input packets (default 75)')
+    parser.add_argument('--guest-latency-ms', type=int, choices=range(76), metavar='MS',
+                        help='override added latency at the guest receiver only (0–75 ms; requires '
+                             '--latency-ms, --profile and --prefix)')
     parser.add_argument('--input-delay', type=int, choices=(0, 1), default=0,
                         help='GGRS delay for a profiled prefix (1 requires neutral opening inputs)')
+    parser.add_argument('--stall-seat', choices=STALL_SEATS,
+                        help='select the stall seat for a paced profiled prefix')
+    parser.add_argument('--scheduler', choices=SCHEDULERS,
+                        help='select the scheduler for a paced profiled prefix')
     parser.add_argument("--uncapped", action="store_true", help="uncapped replay (correctness-only)")
     parser.add_argument('--post-match', choices=('neutral', 'confirm', 'dialogue'),
                         help='observe results with neutral input, one P1 tap or winner dialogue taps and a P1 cursor test')
@@ -324,6 +359,11 @@ def main(argv=None):
         parser.error('--post-match requires --game')
     if args.input_delay and (not args.profile or args.prefix is None):
         parser.error('--input-delay 1 requires --profile and --prefix')
+    for flag, value in (('--stall-seat', args.stall_seat), ('--scheduler', args.scheduler)):
+        if value is not None and (not args.profile or args.prefix is None):
+            parser.error(f'{flag} requires --profile and --prefix')
+    if args.guest_latency_ms is not None and (args.latency_ms is None or not args.profile or args.prefix is None):
+        parser.error('--guest-latency-ms requires --latency-ms, --profile and --prefix')
     if args.latency_ms is not None and not args.profile:
         parser.error('--latency-ms requires --profile')
     if args.no_added_latency and not args.profile:
@@ -360,7 +400,8 @@ def main(argv=None):
                 parser.error("--loading-test needs a recording with a rematch")
             run(args.game, picks, tape, args.loading_test, uncapped=args.uncapped,
                 post_match=args.post_match, profile=args.profile, no_added_latency=args.no_added_latency,
-                prefix_source=prefix_source, latency_ms=args.latency_ms, input_delay=args.input_delay)
+                prefix_source=prefix_source, latency_ms=args.latency_ms, input_delay=args.input_delay,
+                stall_seat=args.stall_seat, scheduler=args.scheduler, guest_latency_ms=args.guest_latency_ms)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
