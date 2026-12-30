@@ -9,6 +9,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 struct Menu {
     initialized: [bool; 2],
+    playback_polls: usize,
     tick: usize,
     last: Option<Selection>,
     restore: Option<[Pick; 2]>,
@@ -368,6 +369,14 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
     #[cfg(feature = "trial-replay")]
     let settings = network::selection_settings(settings);
     MENU.with_borrow_mut(|menu| {
+        if settings.playback {
+            // Include polls before the card selectors exist: menu.tick only
+            // advances after both native initialization hooks have fired.
+            menu.playback_polls += 1;
+            if menu.playback_polls > 1800 {
+                return Err("timed out opening replay");
+            }
+        }
         if menu.done {
             inject(base, [0; 2])?;
             return Ok(true);
@@ -396,7 +405,7 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         }
         if menu.tick == 0 && !menu.returned {
             network::remember_menu(base, selection_tasks(base));
-            network::trial_cards(base, Pick::DEFAULTS);
+            network::trial_cards(base, if settings.playback { settings.picks } else { Pick::DEFAULTS });
         }
         let state = read_state(base, [a, b])?;
         if menu.tick == 0 && menu.returned {
@@ -410,7 +419,9 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         if !settings.human && script_tick == 100 && state.ready != [false; 2] {
             return Err("unable to undo scripted selection");
         }
-        let input = if settings.human {
+        let input = if settings.playback {
+            0
+        } else if settings.human {
             let raw = crate::observe::word(&LocalMemory, base + layout::P1_INPUT)
                 .ok_or("missing local menu poll")?;
             // TH19 accepts both the local shot binding and menu confirm.
@@ -428,7 +439,22 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         {
             return Err("rematch cursors did not restore before scripted selection");
         }
-        let pair = network::select(settings, state, input)?;
+        let pair = if settings.playback && state.ready != [true; 2] {
+            if menu.tick > 360 {
+                return Err("could not select recorded characters and cards");
+            }
+            // Skip manual selection, but let the native cursors and card managers
+            // finish initializing before issuing the two confirm edges.
+            std::array::from_fn(|i| {
+                if state.ready[i] || !menu.tick.is_multiple_of(3) {
+                    0
+                } else {
+                    move_toward(state.picks[i], settings.picks[i]).unwrap_or(1)
+                }
+            })
+        } else {
+            network::select(settings, state, input)?
+        };
         // Both games already agree on the prior picks. Generate cursor steps
         // after the input queue so a pending press cannot be issued twice.
         let pair = std::array::from_fn(|i| menu.restore_input(i, state, pair[i]));
@@ -458,7 +484,7 @@ pub(super) fn poll(base: usize, settings: Settings) -> Result<bool> {
         menu.tick += 1;
         inject(base, action)?;
         if state.ready == [true; 2] {
-            if !settings.human && state.picks != settings.picks {
+            if (!settings.human || settings.playback) && state.picks != settings.picks {
                 return Err("scripted choices differ from test settings");
             }
             network::trial_cards(base, state.picks);

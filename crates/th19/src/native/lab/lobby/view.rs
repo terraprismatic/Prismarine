@@ -61,6 +61,9 @@ fn button(p: &mut Panel, rect: Rect, title: &str, active: bool) {
 
 impl Menu {
     pub(super) fn page(&self) -> Option<Page> {
+        if self.screen == Screen::Replays {
+            return Some(self.replay_page());
+        }
         let mut page = Page::default();
         if let Some((pending, _)) = self.pending
             && pending != Pending::Browse
@@ -79,7 +82,7 @@ impl Menu {
             page.panel = Some(p);
         } else {
             match self.screen {
-                Screen::Title | Screen::Closed => return None,
+                Screen::Title | Screen::Closed | Screen::Replays => return None,
                 Screen::Home(selected) | Screen::Main(selected) => {
                     page.choices = if matches!(self.screen, Screen::Home(_)) {
                         &HOME

@@ -70,6 +70,11 @@ fn lobby_exchange(action: crate::bridge::LobbyAction) -> Result<crate::bridge::L
         static LOBBY: RefCell<Option<Wire>> = const { RefCell::new(None) };
     }
     let mut settings = MODE.get().and_then(|m| m.network()).ok_or("missing menu mode")?;
+    if matches!(action, crate::bridge::LobbyAction::Watch(_))
+        && crate::bridge::NATIVE_REPLAY_PROFILE.is_none()
+    {
+        return Ok(LobbyReply::Failed);
+    }
     LOBBY.with_borrow_mut(|slot| {
         if slot.is_none() {
             let (port, token) = settings.bridge.ok_or("missing menu endpoint")?;
@@ -79,6 +84,23 @@ fn lobby_exchange(action: crate::bridge::LobbyAction) -> Result<crate::bridge::L
         wire.send(&action)?;
         let reply = wire.lobby_reply()?;
         match reply {
+            LobbyReply::Playback { port, token, picks } => {
+                if !matches!(action, crate::bridge::LobbyAction::Watch(_))
+                    || port == 0 || !picks.into_iter().all(crate::bridge::Pick::valid)
+                {
+                    return Err("invalid replay handoff");
+                }
+                // Use the guest's seed installation path. Inputs are already delayed.
+                settings.seat = 1;
+                settings.delay = Some(0);
+                settings.picks = picks;
+                settings.playback = true;
+                settings.bridge = Some((port, token));
+                LOBBY_SETTINGS.set(settings).map_err(|_| "duplicate menu handoff")?;
+                *slot = None;
+                IN_LOBBY.store(false, Ordering::Release);
+                report(json!({"event":"playback_ready","picks":picks}));
+            }
             LobbyReply::Ready { seat, delay, port, token } => {
                 if seat > 1 || delay > prismarine_rollback::MAX_DELAY || port == 0 {
                     return Err("invalid menu handoff");
@@ -247,8 +269,9 @@ fn trial_selection(base: usize) -> Option<[crate::bridge::Pick; 2]> {
                 .map(|character| crate::bridge::Pick { character, card: 0 }),
         ),
         (Some(0), None) => {
-            MODE.get()?.network()?.bridge?;
-            Some(crate::bridge::Pick::DEFAULTS)
+            let settings = MODE.get()?.network()?;
+            settings.bridge?;
+            Some(if settings.playback { settings.picks } else { crate::bridge::Pick::DEFAULTS })
         }
         _ => None,
     }
@@ -530,6 +553,7 @@ extern "C" fn Initialize(_graphics: *mut c_void) -> bool {
     let seed = config.seed;
     let network = |seat, audit| {
         Some(Mode::Network(crate::stage::replay::network::Settings {
+            playback: false,
             picks: config.picks.unwrap_or(crate::bridge::Pick::DEFAULTS),
             human: config.human,
             delay: config.delay,
@@ -1125,10 +1149,15 @@ fn menu_input(base: usize) {
     use crate::input::InputBlock;
     static POLLS: AtomicU32 = AtomicU32::new(0);
     let tick = POLLS.fetch_add(1, Ordering::Relaxed);
-    if tick < 300 || !tick.is_multiple_of(36) {
+    let replay = MODE.get().and_then(|m| m.network()).is_some_and(|s| s.playback);
+    let interval = if replay { 8 } else { 36 };
+    if (!replay && tick < 300) || !tick.is_multiple_of(interval) {
         return;
     }
     if tick > 1800 {
+        if replay {
+            crate::stage::replay::end(Err("timed out opening replay"));
+        }
         AUTO_MENU.store(false, Ordering::Relaxed);
         return;
     }

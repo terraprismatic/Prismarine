@@ -18,6 +18,7 @@ fn screen(menu: &Menu) -> &'static str {
         Screen::Title => "stock",
         Screen::Home(0) => "play",
         Screen::Home(1) => "replay",
+        Screen::Replays => "replays",
         Screen::Main(0) => "public",
         Screen::Main(1) => "private",
         Screen::Main(2) if menu.notice.is_some() => "failed",
@@ -93,7 +94,7 @@ const STEPS: &[(u32, &str, u8)] = &[
     (2, "stock", DOWN),
     (2, "title", SHOT),
     (2, "play", DOWN),
-    (2, "replay", SHOT),
+    (2, "replay", 0), // Keep the original capture indices unless testing the library.
     (2, "replay", CHARGE),
     (2, "title", SHOT),
     (2, "play", SHOT),
@@ -152,12 +153,37 @@ const STEPS: &[(u32, &str, u8)] = &[
     (1, "stock", SHOT),
 ];
 
+fn steps() -> &'static [(u32, &'static str, u8)] {
+    static STEPS_WITH_REPLAYS: std::sync::OnceLock<Vec<(u32, &'static str, u8)>> =
+        std::sync::OnceLock::new();
+    STEPS_WITH_REPLAYS.get_or_init(|| {
+        let mut steps = STEPS.to_vec();
+        let replay = std::env::var("PRISMARINE_MENU_TEST_REPLAYS");
+        if replay.as_deref() == Ok("watch") {
+            steps.truncate(7);
+            steps.extend([(2, "replay", SHOT), (2, "replays", SHOT)]);
+        } else if replay.as_deref() == Ok("1") {
+            steps.splice(
+                7..8,
+                [
+                    (2, "replay", SHOT),
+                    (2, "replays", DOWN),
+                    (2, "replays", UP),
+                    (2, "replays", CHARGE),
+                ],
+            );
+        }
+        steps
+    })
+}
+
 pub(super) fn poll(base: usize, cursor: Option<u32>) -> Result<(), &'static str> {
+    let steps = steps();
     thread_local! { static TICK: Cell<usize> = const { Cell::new(0) }; }
     let tick = TICK.get();
     let index = tick.saturating_sub(300) / 12;
     let mut input = 0;
-    if index == STEPS.len() {
+    if index == steps.len() {
         if matches!(
             super::super::menu_state(&LocalMemory, base),
             Some((9, _, 5, ..))
@@ -166,11 +192,11 @@ pub(super) fn poll(base: usize, cursor: Option<u32>) -> Result<(), &'static str>
             TICK.set(usize::MAX);
         }
     } else if let Some(cursor) = cursor
-        && index < STEPS.len()
+        && index < steps.len()
     {
         TICK.set(tick + 1);
         if tick >= 300 {
-            let (expected, name, button) = STEPS[index];
+            let (expected, name, button) = steps[index];
             if tick.is_multiple_of(12) {
                 let actual = MENU.with_borrow(screen);
                 report(
@@ -183,8 +209,8 @@ pub(super) fn poll(base: usize, cursor: Option<u32>) -> Result<(), &'static str>
             // Leave the inspected state visible for a few frames before pressing.
             if (4..7).contains(&(tick % 12)) {
                 input = button;
-                if index + 1 == STEPS.len() {
-                    TICK.set(300 + STEPS.len() * 12);
+                if index + 1 == steps.len() {
+                    TICK.set(300 + steps.len() * 12);
                 }
             }
         }

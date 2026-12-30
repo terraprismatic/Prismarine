@@ -4,6 +4,37 @@ Start with the two original [private trial](private-trial.md) ZIPs. The first
 confirmed difference and the event that stopped the game can have separate
 causes. Record both, including the round.
 
+## Single-game replay viewer
+
+For user instructions see [Replays](private-trial.md#replays). Unlike the
+paired rollback lab, this mode needs one seat's completed log and one TH19.
+`prismarine-versus.exe --import-replays PATH.zip` imports without launching.
+To exercise the newest entry on an isolated standalone install, set
+`PRISMARINE_TH19` to that install and `PRISMARINE_MENU_TEST_REPLAYS=watch`
+then run the packaged `prismarine-versus.exe --menu-test`. Use `1` instead
+of `watch` for navigation only (replay browser at steps 8–10). Both options
+are test-only. Do not run concurrent tests in that installation.
+
+The PMR v1 simulation profile is `th19-v1.10c-arena-1`, recorded by the
+native adapter on each `network_start`. Only older logs without this field
+fall back to the build line in the session ZIP. Non-arena builds, unmarked
+legacy logs and the first pre-isolation arena package are not supported:
+loading animations could change the wave RNG between rounds. See the
+[historical replay experiment](native-rollback.md#can-cosmetic-rng-use-a-separate-stream) for why a
+fixed number of extra draws isn't a general fix.
+
+A `.pmr` v1 stores a local session ID, match number, recording timestamp,
+opponent, confirmed rematch counters if applicable, picks and per-round
+seeds, applied input pairs, result and victory masks. The file digest catches
+accidental damage, not forgery. A local import is not peer verification.
+The menu uses content IDs, never pathnames. The match uses a local bridge,
+no signaling, no predictions and no second application of the original delay.
+TH19 initializes both native selectors and then automatically confirms them.
+The initial state check includes the two enemy counters. Each block of up to
+60 updates covers **every** compact world and ECL digest, including the final
+partial block. A mismatch stops playback. For the exact divergent frame or
+network pacing, use the original paired ZIPs, not a recording of the viewer.
+
 ## Offline triage
 
 Run `python -B scripts/triage-versus.py HOST.zip GUEST.zip` (omit the guest

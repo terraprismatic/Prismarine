@@ -7,8 +7,17 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 12;
 
 // Separate loopback connection, closed before the gameplay bridge opens.
-// Schema 5 uses stable room IDs and carries up to 256 UTF-8 room summaries.
-pub const LOBBY_VERSION: u32 = 5;
+// Schema 6 adds a local replay library; no filesystem paths cross the bridge.
+pub const LOBBY_VERSION: u32 = 6;
+// PMR v1 requires the stock rules and private loading RNG. Developer
+// replay experiments can change that RNG and aren't a recording profile.
+pub const REPLAY_PROFILE: &str = "th19-v1.10c-arena-1";
+pub const NATIVE_REPLAY_PROFILE: Option<&str> =
+    if cfg!(all(feature = "enemy-arena", not(feature = "trial-replay"))) {
+        Some(REPLAY_PROFILE)
+    } else {
+        None
+    };
 pub const DIRECTORY_LIMIT: usize = 48 * 1024;
 const _: () = assert!(DIRECTORY_LIMIT <= u16::MAX as usize);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +30,18 @@ pub enum LobbyAction {
     Queue,
     Cancel,
     Quit,
+    Replays,
+    Watch(u64),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReplaySummary {
+    pub id: u64,
+    pub opponent: String,
+    pub picks: [Pick; 2],
+    pub rounds: u8,
+    pub seconds: u32,
+    pub date: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,9 +58,20 @@ pub enum LobbyReply {
     Rooms(Vec<RoomSummary>),
     Waiting,
     Failed,
-    Ready { seat: u8, delay: u8, port: u16, token: u128 },
+    Ready {
+        seat: u8,
+        delay: u8,
+        port: u16,
+        token: u128,
+    },
     Exit,
     Offline,
+    Replays(Vec<ReplaySummary>),
+    Playback {
+        port: u16,
+        token: u128,
+        picks: [Pick; 2],
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +138,45 @@ impl Score {
 }
 pub const LIMIT: usize = 16 * 1024;
 pub type Digest = [u8; 32];
+
+/// Local playback uses the same JSON representation as the trial ZIP, not
+/// the live peer digest (which also binds the negotiated delay and mode).
+pub fn initial_hash(world: &serde_json::Value, ids: [u32; 2]) -> Digest {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(serde_json::to_vec(&(world, ids)).expect("JSON world")).into()
+}
+
+/// Compact logs store the first 16 bytes of each of two digests. Keep ECL
+/// separate just like pack_log; never substitute a missing digest with zero.
+pub fn world_hash(world: &serde_json::Value) -> Result<Digest, &'static str> {
+    use sha2::{Digest, Sha256};
+    fn prefix(text: &str) -> Result<[u8; 16], &'static str> {
+        if !matches!(text.len(), 32 | 64) || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("invalid replay digest");
+        }
+        Ok(u128::from_str_radix(&text[..32], 16)
+            .map_err(|_| "invalid hex")?
+            .to_be_bytes())
+    }
+    let mut digest = [0; 32];
+    let ecl = world["ecl"].as_str().ok_or("missing replay scripts")?;
+    digest[16..].copy_from_slice(&prefix(ecl)?);
+    if let Some(hash) = world.get("hash") {
+        digest[..16].copy_from_slice(&prefix(hash.as_str().ok_or("invalid replay hash")?)?);
+    } else {
+        let mut state = world.clone();
+        state.as_object_mut().ok_or("invalid world")?.remove("ecl");
+        digest[..16].copy_from_slice(
+            &Sha256::digest(serde_json::to_vec(&state).map_err(|_| "invalid state")?)[..16],
+        );
+    }
+    Ok(digest)
+}
+
+pub fn valid_replay_counters(ids: [u32; 2]) -> bool {
+    // Only the two stock enemy sequence counters, never addresses or object data.
+    ids.into_iter().all(|id| id <= 0x1ffff)
+}
 
 /// The full digest remains authoritative. Short tags only help identify
 /// the first differing component when we have just one player's logs.

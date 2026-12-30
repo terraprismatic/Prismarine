@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, TcpListener};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Settings {
+    pub playback: bool,
     pub picks: [Pick; 2],
     pub delay: Option<u8>,
     pub human: bool,
@@ -411,7 +412,7 @@ pub(crate) fn select(
     let (port, token) = settings.bridge.ok_or("missing selection bridge")?;
     let mut lock = WIRE.lock().map_err(|_| "lost launcher socket")?;
     if lock.is_none() {
-        let allow = settings.human && settings.script.ticks() == ROUND_LIMIT;
+        let allow = settings.human && !settings.playback && settings.script.ticks() == ROUND_LIMIT;
         #[cfg(feature = "trial-replay")]
         let allow = allow || SESSION.get().is_some();
         let (wire, persistent) = Wire::trial(port, token, allow)?;
@@ -503,6 +504,21 @@ pub(crate) fn prepare(base: usize, settings: Settings) {
         rules.minutes = 5;
         rules.lives = [2; 2];
         write_rules(base, rules);
+    }
+    if settings.playback {
+        let prior = WIRE
+            .lock()
+            .ok()
+            .and_then(|mut w| w.as_mut()?.receive::<Option<[u32; 2]>>().ok())
+            .unwrap_or_else(|| end(Err("missing replay counters")));
+        if let Some(ids) = prior {
+            if !crate::bridge::valid_replay_counters(ids) || !stage_gone(base) {
+                end(Err("invalid replay rematch boundary"));
+            }
+            if let Err(reason) = restore_enemy_ids(memory, base, ids) {
+                end(Err(reason));
+            }
+        }
     }
     #[cfg(feature = "trial-replay")]
     recorded_seed(base, settings, 1);
@@ -783,7 +799,7 @@ pub(crate) fn victory(base: usize, settings: Settings) -> [u32; 2] {
         crate::native::hud::start(settings.seat, settings.delay.unwrap_or_default());
         return [0; 2];
     }
-    let input = if settings.seat != winner {
+    let input = if settings.playback || settings.seat != winner {
         0
     } else if settings.human {
         HUMAN_INPUT.get() as u8 & MOVEMENT
@@ -803,7 +819,12 @@ pub(crate) fn victory(base: usize, settings: Settings) -> [u32; 2] {
         wire.receive()
     };
     let mask = match transfer() {
-        Ok(mask) if mask & !MOVEMENT == 0 && (winner != settings.seat || input == mask) => mask,
+        Ok(mask)
+            if mask & !MOVEMENT == 0
+                && (settings.playback || winner != settings.seat || input == mask) =>
+        {
+            mask
+        }
         _ => end(Err("victory input transfer failed")),
     };
     let mut words = [0; 2];
@@ -884,7 +905,13 @@ impl Connected {
         })
     }
 
-    fn advance(&mut self, input: u32, delay: usize, seat: usize) -> Result<crate::netlab::Plan> {
+    fn advance(
+        &mut self,
+        input: u32,
+        delay: usize,
+        seat: usize,
+        playback: bool,
+    ) -> Result<crate::netlab::Plan> {
         let frame = self.submitted.len();
         let input = u8::try_from(input).map_err(|_| "invalid local mask")?;
         self.wire.send(&Request::Frame {
@@ -892,6 +919,14 @@ impl Connected {
             input,
             hashes: std::mem::take(&mut self.hashes),
         })?;
+        if playback {
+            // No predictions or local controls in a replay. The launcher can
+            // supply exactly one pair of button bytes, never a correction.
+            let next: [u8; 2] = self.wire.receive()?;
+            self.submitted.push(0);
+            self.confirmed = frame + 1;
+            return Ok(crate::netlab::reference_plan(frame, next.map(u32::from)));
+        }
         let d: Decision = self.wire.receive()?;
         self.submitted.push(input.into());
         d.validate(&self.submitted, delay, seat, self.confirmed, self.matched)?;
@@ -972,8 +1007,8 @@ impl Session {
 
 fn restore_enemy_ids(memory: &impl GameMemory, base: usize, ids: [u32; 2]) -> Result<()> {
     for (i, value) in ids.into_iter().enumerate() {
-        // SAFETY: Local confirmed snapshot of these two aligned globals.
-        // Called only after teardown, before the next stage is created.
+        // SAFETY: These two fixed aligned sequence counters are restored only
+        // without a stage, from a confirmed KO or a bounded replay handoff.
         unsafe { ((base + ENEMY_IDS + i * 4) as *mut u32).write_volatile(value) };
     }
     if [0, 4].map(|n| word(memory, base + ENEMY_IDS + n)) != ids.map(Some) {
@@ -1131,6 +1166,9 @@ impl Run {
         let limit = applied_limit - archived.map_or(0, |_| usize::from(settings.delay.unwrap()));
         if self.network.is_none() {
             LOADING_TRIAL.set(false);
+            if settings.playback {
+                crate::native::hud::playback_started();
+            }
             #[cfg(feature = "trial-replay")]
             UNCAPPED.set(archived.map(|_| false));
             let delay = usize::from(settings.delay.unwrap_or_else(|| {
@@ -1161,6 +1199,8 @@ impl Run {
             let seed = self.next_seed.or_else(|| START.get());
             report(
                 json!({"event":"network_start","round":self.score.round(),"score":self.score,"frame":now.frame,"seat":seat,"bridge":settings.bridge.is_some(),"base_rtt_ms":settings.bridge.is_none().then_some(BASE_RTT_MS),
+                "replay_profile":crate::bridge::NATIVE_REPLAY_PROFILE,
+                "recorded_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64),
                 "seed":seed,"seed_override":settings.seed.is_some() || ((settings.pair.is_some() || settings.bridge.is_some()) && seat==1),
                 "paired":settings.pair.is_some(),"pipeline":if settings.pair.is_some() {PIPELINE} else {0},"reference":reference,
                 "rules":rules,"picks":picks,"equipped_cards":cards,"initial":initial,"duel":duel,"live_pair":matches!(script,Script::Live(_)),"human_p1":settings.human,"recorded_p1_ticks":P1_RECORDING.get().map(Vec::len),"tape":crate::netlab::TAPE.get(),
@@ -1186,7 +1226,11 @@ impl Run {
                 ));
                 if settings.bridge.is_some() {
                     let mut check = initial.check();
-                    check.digest = checksum(&(digest, cards, self.score, initial.enemy_ids));
+                    check.digest = if settings.playback {
+                        crate::bridge::initial_hash(&json!(initial), initial.enemy_ids)
+                    } else {
+                        checksum(&(digest, cards, self.score, initial.enemy_ids))
+                    };
                     Driver::Connected(Connected::start(wire, check)?)
                 } else {
                     Driver::Live(Box::new(Pair::start(
@@ -1335,7 +1379,9 @@ impl Run {
         }
         // Sample exactly once per live dispatch. Rewinds consume GGRS's
         // corrected history and never poll the device or rerun a bot.
-        let submitted = if let Some(tape) = archived {
+        let submitted = if settings.playback {
+            Some(0)
+        } else if let Some(tape) = archived {
             Some(
                 tape.get(session.ticks + session.delay)
                     .map_or(0, |pair| u32::from(pair[seat])),
@@ -1366,7 +1412,12 @@ impl Run {
             Driver::Connected(link) => {
                 #[cfg(feature = "trial-replay")]
                 let _bridge = profile::time(Part::Bridge);
-                link.advance(submitted.ok_or("missing local input")?, session.delay, seat)?
+                link.advance(
+                    submitted.ok_or("missing local input")?,
+                    session.delay,
+                    seat,
+                    settings.playback,
+                )?
             }
             Driver::Reference
                 if matches!(script, Script::Duel(_)) && crate::netlab::TAPE.get().is_none() =>
@@ -1546,7 +1597,11 @@ impl Run {
         if let Driver::Connected(link) = &mut session.driver {
             crate::native::hud::advance(depth, plan.next);
             for w in &worlds {
-                link.hashes.push(w.check());
+                let mut check = w.check();
+                if settings.playback {
+                    check.digest = crate::bridge::world_hash(&json!(w))?;
+                }
+                link.hashes.push(check);
                 if let Some(winner) = w.winner(self.score)? {
                     let matched = link.end(Some(winner))?;
                     if matched != w.index_from(session.start.frame) {
@@ -1606,6 +1661,10 @@ impl Run {
             prior,
             words: plan.next,
         }));
+        if settings.playback {
+            // Rewatching a recording should not create a second full match log.
+            return Ok(());
+        }
         report(
             json!({"event":"network_tick","frame":frame,"native_frame":now.frame,"index":plan.frame,"confirmed":plan.confirmed,
             "depths":plan.depths,"submitted":submitted,"next":plan.next,"live":now.inputs,"draws":draws.wrapping_sub(session.draws),

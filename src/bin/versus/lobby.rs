@@ -210,6 +210,11 @@ pub(super) fn signal_url() -> Option<String> {
     env::var("PRISMARINE_SIGNAL_URL").ok().filter(|url| !url.is_empty())
 }
 
+pub(super) enum Handoff {
+    Match(ConnectedRoom, Trial, Role),
+    Replay(replays::Playback),
+}
+
 pub(super) async fn serve(
     listener: TcpListener,
     token: u128,
@@ -219,7 +224,7 @@ pub(super) async fn serve(
     delay: Option<u8>,
     cancel: &mut oneshot::Receiver<()>,
     url: Option<String>,
-) -> Result<(ConnectedRoom, Trial, Role)> {
+) -> Result<Handoff> {
     if !valid_name(username) {
         return Err("Invalid lobby username".into());
     }
@@ -251,6 +256,7 @@ pub(super) async fn serve(
     };
     drop(listener);
 
+    let mut library = replays::Library::default();
     let mut entries = Vec::<Entry>::new();
     let mut job: Option<Job> = None;
     let mut state = LobbyReply::Idle;
@@ -291,7 +297,7 @@ pub(super) async fn serve(
                             _ = &mut *cancel => return Err(rooms::RoomError::Cancelled.into()),
                             result = send(&mut stream, &reply) => result?,
                         }
-                        return Ok((
+                        return Ok(Handoff::Match(
                             ready.room.0.take().expect("prepared room"),
                             ready.trial,
                             ready.role,
@@ -309,6 +315,18 @@ pub(super) async fn serve(
                 }
             }
             LobbyAction::Poll => {}
+            LobbyAction::Replays => {
+                state = tokio::select! {
+                    _ = &mut *cancel => return Err(rooms::RoomError::Cancelled.into()),
+                    reply = library.refresh() => reply,
+                };
+            }
+            LobbyAction::Watch(id) => {
+                if let Some(replay) = library.watch(&mut stream, id).await? {
+                    return Ok(Handoff::Replay(replay));
+                }
+                continue;
+            }
             _ if config.is_none() => state = LobbyReply::Offline,
             action => {
                 let config = config.as_ref().expect("configured lobby");
@@ -506,10 +524,10 @@ mod tests {
         };
         let exercise = async {
             let (
-                (host_room, host_trial, host_role),
-                (guest_room, guest_trial, guest_role),
+                Handoff::Match(host_room, host_trial, host_role),
+                Handoff::Match(guest_room, guest_trial, guest_role),
                 (host_reply, guest_reply),
-            ) = tokio::try_join!(host, guest, adapters)?;
+            ) = tokio::try_join!(host, guest, adapters)? else { panic!("expected live matches") };
             assert_eq!((host_role, guest_role), (Role::Host, Role::Guest));
             assert_eq!(host_room.peer_name, "Yukari");
             assert_eq!(guest_room.peer_name, "Mystia");
@@ -561,6 +579,8 @@ mod tests {
         };
         let adapter = async {
             let mut stream = client(addr, 303).await?;
+            assert_eq!(request(&mut stream, LobbyAction::Watch(123)).await?, LobbyReply::Failed);
+            assert!(matches!(request(&mut stream, LobbyAction::Replays).await?, LobbyReply::Replays(_)));
             for action in [
                 LobbyAction::Browse,
                 LobbyAction::Host("Offline Room".into()),

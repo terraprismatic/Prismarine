@@ -98,6 +98,24 @@ impl Menu {
             return None;
         }
         match self.screen {
+            Screen::Home(_) => {
+                if hit([180, 212, 280, 28], x, y) {
+                    self.screen = Screen::Main(0);
+                } else if hit([180, 240, 280, 28], x, y) {
+                    self.notice = None;
+                    self.screen = Screen::Replays;
+                    return Some(LobbyAction::Replays);
+                }
+                None
+            }
+            Screen::Replays => {
+                if self.replays.click(x, y) {
+                    self.notice = None;
+                    self.replay_input(SHOT)
+                } else {
+                    None
+                }
+            }
             Screen::Directory => {
                 self.notice = None;
                 if self.directory.click(x, y) {

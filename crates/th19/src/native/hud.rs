@@ -1,5 +1,5 @@
 //! Draw in the game's own text pass, including in exclusive fullscreen.
-//! Only live trial ticks update the counters. Replays never run this pass.
+//! Only live trial ticks update the counters; playback hides the live diagnostics.
 pub(super) mod panel;
 mod surface;
 
@@ -43,6 +43,7 @@ const _: () = assert!(size_of::<Line>() == 0x13c);
 
 #[derive(Clone, Copy, Default)]
 struct Status {
+    playback: bool,
     selection: Option<(crate::bridge::Selection, bool)>,
     player: usize,
     delay: u8,
@@ -81,6 +82,11 @@ impl Status {
             hidden: 0,
             align: [1; 2],
         };
+        if self.playback {
+            line.argb = 0xfff6f9f2;
+            line.message[..6].copy_from_slice(b"Replay");
+            return line;
+        }
         let rollback = if self.ticks < 60 {
             self.peak
         } else {
@@ -181,14 +187,43 @@ thread_local! {
     static OVERLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static WARNING: RefCell<Option<String>> = const {RefCell::new(None)};
     static STATUS: Cell<Option<Status>> = const { Cell::new(None) };
+    static PLAYBACK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn overlay(lines: Vec<String>) {
     OVERLAY.set(lines);
 }
 
+/// Mark this session once, before selection/start; both preserve playback mode.
+pub(super) fn playback() {
+    PLAYBACK.set(true);
+    let mut panel = panel::Panel::default();
+    panel.fill([0, 0, 640, 480], 0xff061d16);
+    panel.fill([238, 259, 164, 1], 0xffffdb7c);
+    page(Some(Page {
+        panel: Some(panel),
+        text: vec![AtlasText {
+            text: "Loading Replay".into(),
+            rect: [243, 240, 154, 20],
+            color: 0xfff6f9f2,
+        }],
+        ..Page::default()
+    }));
+    WARNING.set(None);
+    OVERLAY.set(Vec::new());
+    STATUS.set(Some(Status {
+        playback: true,
+        ..Status::default()
+    }));
+}
+
+pub(crate) fn playback_started() {
+    page(None);
+}
+
 pub(super) fn select(seat: usize, state: crate::bridge::Selection, enabled: bool) {
     STATUS.set(Some(Status {
+        playback: PLAYBACK.get(),
         player: seat + 1,
         selection: Some((state, enabled)),
         ..Status::default()
@@ -210,6 +245,7 @@ pub(crate) fn warn(index: usize, reason: &str) {
 pub(crate) fn start(seat: usize, delay: u8) {
     WARNING.set(None);
     STATUS.set(Some(Status {
+        playback: PLAYBACK.get(),
         player: seat + 1,
         delay,
         ..Status::default()
@@ -252,6 +288,10 @@ pub(super) unsafe extern "thiscall" fn menu_object(renderer: *mut c_void, obj: *
 }
 
 pub(super) fn lobby(active: bool) {
+    if active {
+        PLAYBACK.set(false);
+        STATUS.set(None);
+    }
     LOBBY.set(active);
 }
 
@@ -263,6 +303,7 @@ pub(super) struct Page {
     pub choices: &'static [&'static str],
     pub selected: usize,
     pub panel: Option<panel::Panel>,
+    pub text: Vec<AtlasText>,
 }
 
 pub(super) fn page(page: Option<Page>) {
@@ -281,6 +322,32 @@ fn lobby_line(text: &str, y: f32, argb: u32, width: u32, height: u32) -> Line {
     line.shadow = 0;
     line.argb = argb;
     line
+}
+
+/// Native atlas label in the same 640x480 coordinates as panel hit targets.
+pub(super) struct AtlasText {
+    pub text: String,
+    pub rect: [i32; 4],
+    pub color: u32,
+}
+
+impl AtlasText {
+    fn line(&self, width: u32, height: u32) -> Line {
+        let [x, y, w, size] = self.rect;
+        let mut line = overlay_line(&self.text, 0, width, height);
+        let count = self.text.chars().take(56).count().max(1) as f32;
+        // TH19 scales font 1 with the inner viewport itself; only positions
+        // are device pixels. Allow six logical pixels per ASCII cell at 1x.
+        let scale = size as f32 / 11.;
+        line.scale = [scale.min(w as f32 / (count * 6.)), scale];
+        line.position = [
+            x as f32 * width as f32 / 640.,
+            (y as f32 - size as f32 / 2.) * height as f32 / 480.,
+            0.,
+        ];
+        line.argb = self.color;
+        line
+    }
 }
 
 impl Page {
@@ -304,6 +371,9 @@ impl Page {
             })
         {
             panel.fallback(width, height, draw);
+        }
+        for text in &self.text {
+            draw(&mut text.line(width, height));
         }
     }
 }
@@ -392,11 +462,13 @@ pub(super) unsafe extern "thiscall" fn draw(renderer: *mut c_void, layer: u32) -
         let draw_line = |line: &mut Line| unsafe {
             std::mem::transmute::<usize, TextLine>(base + TEXT_LINE.target)(renderer, line);
         };
-        OVERLAY.with_borrow(|lines| {
-            for (row, text) in lines.iter().take(16).enumerate() {
-                draw_line(&mut overlay_line(text, row, width, height));
-            }
-        });
+        if !PLAYBACK.get() {
+            OVERLAY.with_borrow(|lines| {
+                for (row, text) in lines.iter().take(16).enumerate() {
+                    draw_line(&mut overlay_line(text, row, width, height));
+                }
+            });
+        }
         PAGE.with_borrow(|page| {
             if let Some(page) = page {
                 page.draw(base, width, height, &draw_line);
@@ -487,6 +559,53 @@ mod tests {
         assert!(line.message.starts_with(b"> ?n??"));
         assert!(line.message[6..56].iter().all(|&byte| byte == b'a'));
         assert!(line.message[56..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn playback_survives_selection_and_start_without_prompts_or_debug_text() {
+        playback();
+        select(
+            0,
+            crate::bridge::Selection {
+                picks: crate::bridge::Pick::DEFAULTS,
+                ready: [false; 2],
+            },
+            true,
+        );
+        assert!(
+            STATUS
+                .get()
+                .unwrap()
+                .line(640, 480)
+                .message
+                .starts_with(b"Replay\0")
+        );
+        start(1, 3);
+        advance(9, [255; 2]);
+        let line = STATUS.get().unwrap().line(640, 480);
+        assert_eq!(&line.message[..7], b"Replay\0");
+        assert!(line.message[7..].iter().all(|&b| b == 0));
+        lobby(true);
+        assert!(!PLAYBACK.get());
+        assert!(STATUS.get().is_none());
+        lobby(false);
+    }
+
+    #[test]
+    fn atlas_labels_scale_fit_columns_and_sanitize_native_strings() {
+        let text = AtlasText {
+            text: "ABCDEFGHIJKLMNOPQRSTUVWX%n\0".into(),
+            rect: [38, 158, 174, 15],
+            color: ACTIVE,
+        };
+        let small = text.line(640, 480);
+        let large = text.line(1280, 960);
+        assert_eq!(small.font, 1);
+        assert_eq!(small.align, [1; 2]);
+        assert!(small.message.starts_with(b"ABCDEFGHIJKLMNOPQRSTUVWX?n?\0"));
+        assert!(small.scale[0] * 27. * 6. <= 174.);
+        assert_eq!(large.scale, small.scale);
+        assert_eq!(large.position, small.position.map(|v| v * 2.));
     }
 
     #[test]

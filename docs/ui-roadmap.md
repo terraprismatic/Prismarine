@@ -25,7 +25,7 @@ TH19 main menu (keep all original entries)
       Private Room
         Enter room name
       Quick Match
-    View Replay           selectable; confirm does nothing for now
+    View Replay           newest local recordings first
 ```
 
 This tree describes actions, not a requirement to add a screen at each level.
@@ -57,18 +57,18 @@ spectator transport is required for the first playable menu.
 - [x] Inspect title cursor movement, entry count, drawing and dispatch. Use a
   virtual row below Online VS Mode, keeping the eight stock dispatch slots
   and game executable unchanged.
-- [x] Add Prismarine, Play Matches and the inactive View Replay entry. Separate
+- [x] Add Prismarine, Play Matches and View Replay. Separate
   local menu navigation from network availability. Preserve the old launcher
   path while this is experimental.
 - [x] Keep the virtual row highlighted during VS dispatch. Use a fixed heading,
   centered choices, turquoise focus and dark idle text. Check the native screen
-  transition, inactive replay, held Shot, Charge/Bomb cancel and stock VS return
+  transition, replay list, held Shot, Charge/Bomb cancel and stock VS return
   with `--menu-test` and client screenshots.
 - [ ] Check physical keyboard and controller mappings and full stock gameplay.
   Check first-run behavior separately; the test uses existing score files.
 
 **Done when:** a player can enter and leave Prismarine repeatedly, then use a
-stock option normally. View Replay never starts a game or a network request.
+stock option normally. View Replay plays a saved match without a room or peer.
 
 ### UI-2 — Play Matches and named private rooms (next)
 
@@ -148,7 +148,9 @@ These are directions to preserve, not prerequisites or commitments to a release.
 
 ### Replay and spectating
 
-Reuse confirmed match inputs, setup, round seeds and selections where possible.
+Local playback uses the recorded selections, per-round seeds, confirmed input
+pairs and victory movement. See [the trial guide](private-trial.md#replays).
+Returning to the list without relaunching, seeking and speed controls are future work.
 A viewer must not participate in rollback or delay either player. Joining in
 progress, catching up, bandwidth and spectator limits need separate experiments.
 Keep room visibility, player occupancy, match phase and spectator permission

@@ -64,18 +64,24 @@ fn held_shot_cannot_cross_a_screen() {
 }
 
 #[test]
-fn replay_is_inert_and_back_restores_the_virtual_row() {
+fn replay_opens_and_back_restores_each_level_and_the_virtual_row() {
     let mut menu = Menu {
         held: Some(0),
         ..Default::default()
     };
-    for button in [DOWN, SHOT, UP, SHOT, SHOT] {
+    for button in [DOWN, SHOT, UP] {
         assert!(menu.route(2, button, 0));
         assert_eq!(menu.input(button).1, None);
         menu.route(2, 0, 0);
         menu.input(0);
     }
     assert_eq!(menu.screen, Screen::Home(1));
+    assert_eq!(press(&mut menu, SHOT), Some(LobbyAction::Replays));
+    assert_eq!(menu.screen, Screen::Replays);
+    assert_eq!(menu.input(SHOT).1, None);
+    assert_eq!(press(&mut menu, BOMB), None);
+    assert_eq!(menu.screen, Screen::Home(1));
+    menu.input(0);
     assert!(menu.route(2, BOMB, 0));
     menu.input(BOMB);
     assert!(menu.screen == Screen::Title && menu.selected && menu.page().is_none());

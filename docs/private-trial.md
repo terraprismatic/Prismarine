@@ -31,6 +31,40 @@ The trial uses Lunatic, two lives, 300 seconds per round and first to
 two wins. The roster unlock and rules apply to this session. By default,
 create a new room for a rematch.
 
+## Replays
+
+Choose **Play in TH19 → Prismarine → View Replay**. No room, second game
+or Internet connection is needed. Up/down selects, left/right jumps nine
+rows, Shot plays, and Charge/X or Bomb returns. You can also click the
+selected row. Use the launcher's Cancel button to stop playback early.
+
+After a multiplayer session ends, keep the launcher open through cleanup.
+Completed matches are saved individually in `replays` beside the launcher.
+Check the launcher for the number saved. If saving fails, keep the log ZIP
+and use **Import replay logs…** to retry. Copy `.pmr` files into the same
+folder in a new installation to keep them.
+They include the opponent's display name, not your room code or game files.
+The newest 320 are shown. Matchups are P1 vs P2. Time totals the recorded
+combat updates across all rounds at 60 Hz, not menus, loading or lag. Dates
+are local `dd/mm/yyyy`.
+
+Use **Import replay logs…** in the launcher to read one of your original
+`-logs-host.zip` or `-logs-guest.zip` archives. You only need your own ZIP.
+For rematches, import the whole session: a split recording can lack the
+previous match's enemy counters. Playback requires the stock v1.10c arena
+trial. Older logs must identify a compatible `-arena` build (starting with
+`5fa9ddd0-arena`); earlier builds shared gameplay RNG with loading effects.
+If the recording date is unavailable, the ZIP modification date is used.
+Duplicates are not overwritten.
+Incomplete, desynced or incompatible recordings may not import. Keep the
+original logs for diagnostics: one recording cannot independently prove
+that both players saw the same match.
+
+Playback automatically selects both recorded characters and cards and
+checks the original game state through each round. If playback diverges it
+stops rather than showing a different result. TH19 closes after playback;
+choose Play in TH19 again to watch another match.
+
 ## In-game menu preview
 
 Choose **Play in TH19** in the launcher, then **Prismarine** below Online VS
@@ -48,7 +82,7 @@ Mode. No server is needed to explore the menus. Select Play Matches for:
 
 Select the name field to edit. Enter accepts, Esc discards, Ctrl+V pastes,
 Ctrl+Backspace clears. While typing, Z/X/C enter letters. Outside the editor,
-Shot confirms; Charge/X or Bomb goes back. View Replay is a placeholder.
+Shot confirms; Charge/X or Bomb goes back.
 The in-game connection handoff is experimental; use the launcher for trials.
 
 ## Experimental rematches

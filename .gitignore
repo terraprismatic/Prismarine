@@ -10,4 +10,5 @@
 /games/*-inputs-*.jsonl.gz
 /games/*-session.txt
 /games/**/*-logs-*.zip
+*.pmr
 *.pdb

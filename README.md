@@ -14,6 +14,8 @@ Prismarine is a Windows development preview. The standard launcher connects two 
 
 Click **Host room** and **Copy code**, then send the code privately. Your friend pastes it and clicks **Join room**. Wait for **GO!** in the game. Use **Display** to change resolution or fullscreen. Each player can use a different display mode. The game shows the start cue, input delay and peak rollback depth at the bottom left.
 
+**[Offline replays](docs/private-trial.md#replays)** — Completed trial matches are saved individually in `replays` beside the launcher. Use **Import replay logs…** for older trial ZIPs. Choose **Play in TH19 → Prismarine → View Replay** to watch a recording without an opponent.
+
 The [offline development module](docs/rollback.md#two-independent-games) can run two Steam v1.10c games side by side, synchronize their round seed, simulate delayed inputs and compare confirmed gameplay after native rollback. A third, independent game can replay the same inputs on time to check the result. The tests use scripted controls, close the games afterward and stay out of the preview package.
 
 ## Try a room

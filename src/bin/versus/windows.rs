@@ -18,9 +18,11 @@ use std::{
 use tokio::{sync::oneshot, time::sleep};
 
 mod display;
+mod import;
 mod lobby;
 mod memory;
 mod recovery;
+mod replays;
 mod ui;
 
 const LOADER: &str = "d374d4b9fee99052d74b2f1899bb9dff540e891f205b9434dbb4a04320a39a3c";
@@ -298,7 +300,7 @@ fn bundle_logs(folder: &Path, id: u64, role: &str, session: PathBuf) -> Result<P
             .and_then(|name| name.to_str())
             .ok_or("Invalid log filename")?;
         // The diagnostics and inputs are already compressed.
-        archive.start_file(name, zip::write::SimpleFileOptions::default())?;
+        archive.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
         std::io::copy(&mut fs::File::open(path)?, &mut archive)?;
     }
     archive.finish()?.sync_all()?;
@@ -526,6 +528,9 @@ enum Mode {
 }
 
 enum Event {
+    Watching,
+    SavedReplays(std::result::Result<usize, String>),
+    Imported(std::result::Result<usize, String>),
     GameCopy(std::result::Result<PathBuf, String>),
     Logs(PathBuf),
     Code(String),
@@ -603,7 +608,7 @@ impl Session {
         }
     }
 
-    fn finish(self, role: &str) {
+    fn finish(self, role: &str, save_replays: bool) {
         let Some(id) = self.match_id else {
             return;
         };
@@ -611,7 +616,13 @@ impl Session {
         drop(self.log);
         if !path.exists() && fs::rename(&self.log_path, &path).is_ok() {
             let selected = match bundle_logs(&self.folder, id, role, path.clone()) {
-                Ok(archive) => archive,
+                Ok(archive) => {
+                    if save_replays {
+                        let saved = replays::import_zip(&archive).map_err(|e| e.to_string());
+                        let _ = self.events.send(Event::SavedReplays(saved));
+                    }
+                    archive
+                },
                 Err(error) => {
                     eprintln!(
                         "Could not bundle logs. Separate files are in {}. {error}",
@@ -651,9 +662,19 @@ impl Session {
                 "Choose Prismarine on the TH19 title screen. Online rooms are unavailable without PRISMARINE_SIGNAL_URL."
             });
             let _ = self.events.send(Event::Starting);
-            let (mut room, trial, role) = lobby::serve(
+            let (mut room, trial, role) = match lobby::serve(
                 listener, token, &setup.manifest, username, setup.digest(), delay, &mut cancel, url,
-            ).await?;
+            ).await? {
+                lobby::Handoff::Match(room, trial, role) => (room, trial, role),
+                lobby::Handoff::Replay(playback) => {
+                    let _ = self.events.send(Event::Watching);
+                    self.status("Starting offline replay");
+                    return tokio::select! {
+                        result = playback.run(|message| self.status(message)) => result,
+                        _ = &mut cancel => Err("Replay stopped".into()),
+                    };
+                }
+            };
             *log_role = if role == Role::Guest { "guest" } else { "host" };
             self.match_id = Some(trial.match_id);
             details = Some(LogSetup { id: trial.match_id, host_ping_us: trial.host_ping_us,
@@ -877,13 +898,14 @@ async fn execute(
     } else {
         "host"
     };
+    let save_replays = matches!(mode, Mode::Host(_) | Mode::Join(_) | Mode::Menu(_));
     let mut session = Session::start(events)?;
     let result = session.play(game, mode, cancel, &username, &mut role).await;
     match &result {
         Ok(n) => session.status(format!("Match complete. {n}")),
         Err(e) => session.status(format!("Stopped. {e}")),
     }
-    session.finish(role);
+    session.finish(role, save_replays);
     result
 }
 
@@ -916,9 +938,20 @@ async fn menu_test() -> Result<()> {
             return Err("Unexpected title client".into());
         }
         send(&mut stream, &(LOBBY_VERSION, token)).await?;
+        let mut library = replays::Library::default();
         for _ in 0..60 {
             match read::<LobbyAction>(&mut stream).await? {
                 LobbyAction::Ping => (),
+                LobbyAction::Replays => {
+                    prismarine_netplay::trial::send_directory(&mut stream, &library.list()).await?;
+                    continue;
+                }
+                LobbyAction::Watch(id) => {
+                    let playback = library.watch(&mut stream, id).await?.ok_or("No such replay")?;
+                    let outcome = playback.run(|s| println!("{s}")).await?;
+                    println!("Replay complete. {outcome}");
+                    return Ok(());
+                }
                 LobbyAction::Browse | LobbyAction::Queue | LobbyAction::Host(_) => {
                     send(&mut stream, &LobbyReply::Offline).await?;
                     continue;
@@ -949,6 +982,16 @@ pub async fn run() -> Result<()> {
     let Some(arg) = args.next() else {
         return ui::run().map_err(|e| e.to_string().into());
     };
+    if arg == "--import-replays" {
+        let mut total = 0;
+        for archive in args {
+            let count = replays::import_zip(Path::new(&archive))?;
+            println!("{}: saved {count} replay(s)", Path::new(&archive).display());
+            total += count;
+        }
+        if total == 0 { return Err("No new complete replays in the selected logs".into()); }
+        return Ok(());
+    }
     if arg == "--menu-test" {
         return menu_test().await;
     }

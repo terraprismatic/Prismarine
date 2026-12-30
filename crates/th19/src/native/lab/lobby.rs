@@ -2,6 +2,7 @@
 mod directory;
 mod editor;
 mod pointer;
+mod replays;
 mod smoke;
 #[cfg(test)]
 mod tests;
@@ -54,6 +55,7 @@ enum Screen {
     Home(usize),
     Main(usize),
     Directory,
+    Replays,
     Form {
         public: bool,
         focus: FormFocus,
@@ -118,6 +120,7 @@ struct Menu {
     transition: Option<(Transition, u16)>,
     held: Option<u8>,
     directory: Directory,
+    replays: replays::Replays,
     pointer: pointer::Pointer,
     scroll_ticks: u8,
     pending: Option<(Pending, Instant)>,
@@ -340,7 +343,10 @@ impl Menu {
         let previous = self.held.replace(sample);
         let mut pressed = previous.map_or(0, |old| sample & !old);
         let vertical = sample & (UP | DOWN);
-        if self.screen == Screen::Directory && matches!(vertical, UP | DOWN) && pressed == 0 {
+        if matches!(self.screen, Screen::Directory | Screen::Replays)
+            && matches!(vertical, UP | DOWN)
+            && pressed == 0
+        {
             self.scroll_ticks += 1;
             if self.scroll_ticks == 24 {
                 pressed = vertical;
@@ -387,6 +393,9 @@ impl Menu {
                 } else if pressed & SHOT != 0 {
                     if cursor == 0 {
                         self.screen = Screen::Main(0);
+                    } else {
+                        self.screen = Screen::Replays;
+                        return (true, Some(LobbyAction::Replays));
                     }
                 } else {
                     self.screen = Screen::Home(step(cursor, HOME.len(), pressed));
@@ -419,6 +428,7 @@ impl Menu {
             }
             Screen::Form { public, focus } => self.form_input(public, focus, pressed),
             Screen::Directory => self.directory_input(pressed),
+            Screen::Replays => self.replay_input(pressed),
             _ => None,
         };
         (true, action)
@@ -433,6 +443,28 @@ impl Menu {
     }
 
     fn reply(&mut self, action: &LobbyAction, reply: LobbyReply, now: Instant) -> bool {
+        if matches!(action, LobbyAction::Replays | LobbyAction::Watch(_)) {
+            self.pending = None;
+            match reply {
+                LobbyReply::Playback { .. } | LobbyReply::Ready { .. } | LobbyReply::Exit => {
+                    self.screen = Screen::Closed;
+                }
+                LobbyReply::Replays(rows) => {
+                    self.replays.replace(rows);
+                    self.notice = None;
+                }
+                _ if matches!(action, LobbyAction::Replays) => {
+                    self.replays.replace(Vec::new());
+                    self.replays.failed = true;
+                    self.notice = Some("Could not load replays. Select Refresh to try again.");
+                }
+                _ if crate::bridge::NATIVE_REPLAY_PROFILE.is_none() => {
+                    self.notice = Some("Playback requires the stock v1.10c arena trial.");
+                }
+                _ => self.notice = Some("Could not play this replay. Try another or refresh."),
+            }
+            return true;
+        }
         let old = self.pending.take();
         let operation = match action {
             LobbyAction::Browse => Pending::Browse,
@@ -442,7 +474,10 @@ impl Menu {
             _ => old.map_or(Pending::Queue, |p| p.0),
         };
         match reply {
-            LobbyReply::Ready { .. } | LobbyReply::Exit => self.screen = Screen::Closed,
+            LobbyReply::Ready { .. } | LobbyReply::Playback { .. } | LobbyReply::Exit => {
+                self.screen = Screen::Closed;
+            }
+            LobbyReply::Replays(rows) => self.replays.replace(rows),
             LobbyReply::Rooms(rows) => {
                 self.notice = self
                     .directory
@@ -643,7 +678,15 @@ pub(super) fn poll(base: usize) -> Result<(), &'static str> {
     if !super::waiting_for_lobby() {
         hud::lobby(false);
         hud::title(None);
-        hud::page(None);
+        if super::MODE
+            .get()
+            .and_then(|m| m.network())
+            .is_some_and(|s| s.playback)
+        {
+            hud::playback();
+        } else {
+            hud::page(None);
+        }
     } else if redraw {
         hud::page(MENU.with_borrow(Menu::page));
     }

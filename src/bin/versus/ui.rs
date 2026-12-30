@@ -62,6 +62,8 @@ struct Launcher {
     cancel: Option<oneshot::Sender<()>>,
     playing: bool,
     in_game_menu: bool,
+    watching: bool,
+    saved_replays: Option<std::result::Result<usize, String>>,
 }
 
 fn panel() -> Frame {
@@ -101,6 +103,8 @@ impl Launcher {
             cancel: None,
             playing: false,
             in_game_menu: false,
+            watching: false,
+            saved_replays: None,
         };
         app.refresh();
         app
@@ -201,6 +205,17 @@ impl Launcher {
                 Err(_) => Event::Done(Err("The trial stopped unexpectedly.".into())),
             };
             match event {
+                Event::Watching => self.watching = true,
+                Event::SavedReplays(result) => self.saved_replays = Some(result),
+                Event::Imported(result) => {
+                    self.updates = None;
+                    self.error = result.is_err();
+                    self.status = match result {
+                        Ok(0) => "No new complete matches found. Check for duplicates or incomplete logs.".into(),
+                        Ok(n) => format!("Imported {n} replay(s). Open Play in TH19 > Prismarine > View Replay."),
+                        Err(e) => format!("Could not import replay: {e}"),
+                    };
+                }
                 Event::GameCopy(result) => {
                     self.updates = None;
                     match result {
@@ -240,9 +255,23 @@ impl Launcher {
                     self.code = None;
                     self.error = !result.as_ref().is_ok_and(|n| n.mismatches == 0);
                     self.status = match result {
+                        Ok(n) if self.watching => format!("Replay complete. {n}"),
                         Ok(n) => format!("Match complete. {n}"),
                         Err(e) => e,
                     };
+                    self.watching = false;
+                    if let Some(saved) = self.saved_replays.take() {
+                        self.status.push('\n');
+                        match saved {
+                            Ok(0) => self.status.push_str("No new complete replays saved."),
+                            Ok(1) => self.status.push_str("Saved 1 replay."),
+                            Ok(n) => self.status.push_str(&format!("Saved {n} replays.")),
+                            Err(e) => {
+                                self.error = true;
+                                self.status.push_str(&format!("Replay save failed. Keep the log ZIP: {e}"));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -342,13 +371,27 @@ impl Launcher {
                 ui.add(egui::TextEdit::singleline(&mut self.username).char_limit(24).desired_width(160.));
                 ui.colored_label(SUB, "Shared with your opponent.");
             });
-            if ui.button("Play in TH19").clicked() {
-                self.start(Mode::Menu(self.delay));
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Play in TH19").clicked() {
+                    self.start(Mode::Menu(self.delay));
+                }
+                if ui.button("Import replay logs…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("Prismarine logs", &["zip"]).pick_file()
+                {
+                    let (tx, rx) = mpsc::channel();
+                    self.updates = Some(rx);
+                    self.status = "Reading match logs…".into();
+                    self.error = false;
+                    tokio::task::spawn_blocking(move || {
+                        let result = replays::import_zip(&path).map_err(|e| e.to_string());
+                        let _ = tx.send(Event::Imported(result));
+                    });
+                }
+            });
             let info = if lobby::signal_url().is_some() {
                 "Browse public rooms or try Quick Match in TH19. Private names are a preview only."
             } else {
-                "Offline preview: try the menus and sample rooms in TH19. No matches will start."
+                "Watch saved matches offline: Prismarine > View Replay. Public rooms are examples."
             };
             ui.colored_label(SUB, info);
         });
@@ -384,7 +427,9 @@ impl Launcher {
                     ui.spinner();
                     ui.label(RichText::new(&self.status).strong());
                 });
-                if self.in_game_menu && self.playing {
+                if self.watching {
+                    ui.colored_label(MINT, "Offline playback. Cancel stops the replay and closes TH19.");
+                } else if self.in_game_menu && self.playing {
                     ui.colored_label(MINT, "Use TH19's P1 controls. Shot opens Prismarine. Bomb goes back.");
                 } else if self.playing {
                     ui.colored_label(
@@ -404,7 +449,7 @@ impl Launcher {
         {
             let _ = cancel.send(());
             self.code = None;
-            self.status = "Closing room".into();
+            self.status = if self.watching { "Stopping replay" } else { "Closing room" }.into();
         }
     }
 }
@@ -535,6 +580,33 @@ mod tests {
         app.start(Mode::Host(None));
         assert!(app.error && app.status.contains("username"));
         assert!(app.updates.is_none() && app.cancel.is_none());
+    }
+
+    #[test]
+    fn replay_status_preserves_the_match_result_and_resets_between_sessions() {
+        let mut app = Launcher::new();
+        let (events, updates) = mpsc::channel();
+        app.updates = Some(updates);
+        events.send(Event::Watching).unwrap();
+        events.send(Event::Done(Ok(Outcome::default()))).unwrap();
+        app.poll();
+        assert!(app.status.starts_with("Replay complete.") && !app.watching);
+
+        let (events, updates) = mpsc::channel();
+        app.updates = Some(updates);
+        events.send(Event::SavedReplays(Ok(2))).unwrap();
+        events.send(Event::Done(Err("Interrupted".into()))).unwrap();
+        app.poll();
+        assert_eq!(app.status, "Interrupted\nSaved 2 replays.");
+        assert!(app.error && app.saved_replays.is_none());
+
+        let (events, updates) = mpsc::channel();
+        app.updates = Some(updates);
+        events.send(Event::SavedReplays(Err("Disk full".into()))).unwrap();
+        events.send(Event::Done(Ok(Outcome::default()))).unwrap();
+        app.poll();
+        assert!(app.status.starts_with("Match complete."));
+        assert!(app.error && app.status.contains("Keep the log ZIP: Disk full"));
     }
 
     #[test]
