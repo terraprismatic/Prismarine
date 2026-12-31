@@ -12,7 +12,7 @@ Prismarine is a Windows development preview. The standard launcher connects two 
 
 Click **Host room** and **Copy code**, then send the code privately. Your friend pastes it and clicks **Join room**. Wait for **GO!** in the game. Use **Display** to change resolution or fullscreen. Each player can use a different display mode. The game shows the start cue, input delay and peak rollback depth at the bottom left.
 
-The [offline development module](docs/rollback.md#two-independent-games) can run two Steam v1.10c games side by side, synchronize their round seed, simulate delayed inputs and compare confirmed gameplay after native rollback. A third, independent game can replay the same inputs on time to check the result. The tests use scripted controls, close the games afterward and stay out of the preview package.
+The [offline development module](docs/rollback-labs.md#two-independent-games) can run two Steam v1.10c games side by side, synchronize their round seed, simulate delayed inputs and compare confirmed gameplay after native rollback. A third, independent game can replay the same inputs on time to check the result. The tests use scripted controls, close the games afterward and stay out of the preview package.
 
 ## Try a room
 
@@ -67,7 +67,7 @@ prismarine-check compare .\local.json .\peer.json
 
 ### Rollback diagnostics
 
-To compare pacing policies without starting TH19, run `python -B scripts/pacing-lab.py HOST.zip GUEST.zip` on a completed match. The [offline GGRS pacing lab](docs/rollback.md#offline-ggrs-pacing-lab) measures replay work under modeled timings, not game FPS.
+To compare pacing policies without starting TH19, run `python -B scripts/pacing-lab.py HOST.zip GUEST.zip` on a completed match. The [offline GGRS pacing lab](docs/rollback-labs.md#offline-ggrs-pacing-lab) measures replay work under modeled timings, not game FPS.
 
 Start Steam or standalone v1.10c normally and enter a local human vs human Versus round. In PowerShell, run the following for a 15-second sample.
 
@@ -96,7 +96,7 @@ and observed attack, bomb and laser allocations. Use `-RosterUpdates` to
 bound the run. A survey checks object layouts and leaves rollback verification
 to the paired trials.
 
-The experimental `stage-probe` command is for offline development on stock **standalone** v1.10c. It temporarily changes selected player and enemy data inside the staged game. It can terminate that game if it cannot verify restoration. It has been tested with private buffers only. See the [probe details](docs/rollback.md#standalone-restore-probe) before use.
+The experimental `stage-probe` command is for offline development on stock **standalone** v1.10c. It temporarily changes selected player and enemy data inside the staged game. It can terminate that game if it cannot verify restoration. It has been tested with private buffers only. See the [probe details](docs/rollback-labs.md#standalone-restore-probe) before use.
 
 On **Steam v1.10c**, the separate [offline rollback lab](docs/rollback.md#committing-late-inputs-to-a-live-match) can apply simulated late movement and fire to a running local match and check that the game continues from the correction. The standard preview package excludes this experimental module.
 
