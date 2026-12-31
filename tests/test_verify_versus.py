@@ -45,6 +45,39 @@ class PacingWindow(unittest.TestCase):
                       '   mean checkpoint_us 2066.67   mean previous_forward_us 9100.00'
                       '   mean residual after forward_us 6000.00   1 rewinds', output)
 
+    def test_draw_uses_next_tick_and_bridge_is_part_of_previous_observer_total(self):
+        rows = ticks(62)
+        for row in rows:
+            row.update(previous_draw_us=2_000, bridge_us=1_000)
+        rows[1].update(interval_us=10_000, previous_draw_us=99_999, bridge_us=1_600)
+        rows[61].update(interval_us=32_000, previous_draw_us=3_200, bridge_us=99_999)
+        output = self.report(rows)
+        self.assertIn('updates 2-61', output)
+        self.assertIn('mean residual after forward_us 6200.00', output)
+        self.assertIn('mean previous_draw_us 2020.00   mean bridge_us 1010.00'
+                      '   mean residual after forward and draw_us 4180.00', output)
+
+    def test_draw_and_bridge_availability_are_independent(self):
+        rows = ticks(61)
+        for row in rows:
+            row.update(previous_draw_us=0, bridge_us=1_000)
+        del rows[59]['bridge_us']
+        output = self.report(rows)
+        self.assertIn('mean previous_draw_us 0.00   mean bridge_us unavailable'
+                      '   mean residual after forward and draw_us 6000.00', output)
+
+        rows[59]['bridge_us'] = 1_000
+        rows[60]['previous_draw_us'] = None
+        output = self.report(rows)
+        self.assertIn('mean previous_draw_us unavailable   mean bridge_us 1000.00'
+                      '   mean residual after forward and draw_us unavailable', output)
+
+        rows[60]['previous_draw_us'] = 0
+        del rows[60]['previous_forward_us']
+        output = self.report(rows)
+        self.assertIn('mean previous_draw_us 0.00   mean bridge_us 1000.00'
+                      '   mean residual after forward and draw_us unavailable', output)
+
     def test_gap_and_terminal_event_do_not_supply_a_complete_window(self):
         rows = ticks(62)
         del rows[30]['interval_us']

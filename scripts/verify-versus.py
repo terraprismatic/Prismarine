@@ -8,6 +8,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 ROUND_RESULTS = ("confirmed_knockout", "confirmed_timeout")
+MISSING_TIMING = object()
 
 
 @contextmanager
@@ -190,7 +191,9 @@ def rounds(path, seat, pacing=False, *, allow_interrupted=False, observe=None):
                     if previous_tick is not None and type(interval) is int and interval > 0:
                         intervals.append((interval, depth[-1], len(inputs)))
                         work.append((previous_tick.get("total_us"), previous_tick.get("checkpoint_us"),
-                                     row.get("previous_forward_us")))
+                                     row.get("previous_forward_us"),
+                                     row.get("previous_draw_us", MISSING_TIMING),
+                                     previous_tick.get("bridge_us", MISSING_TIMING)))
                     previous_tick = row
                 inputs.append(word)
                 depth.append(row["depths"][seat])
@@ -267,12 +270,19 @@ def report_pacing_window(seat, round_number, intervals, work):
             return sum(values)
         return None
 
-    observer, checkpoint, forward = map(complete_sum, zip(*work[begin:end + 1]))
+    timings = list(zip(*work[begin:end + 1]))
+    observer, checkpoint, forward, draw, bridge = map(complete_sum, timings)
     outside = None if observer is None else elapsed - observer
     residual = None if outside is None or forward is None else outside - forward
     fields = [("interval_us", elapsed), ("observer total_us", observer),
               ("outside observer_us", outside), ("checkpoint_us", checkpoint),
               ("previous_forward_us", forward), ("residual after forward_us", residual)]
+    # Keep the legacy format when neither field is recorded in this window.
+    if any(value is not MISSING_TIMING for column in timings[3:] for value in column):
+        # Bridge time is already part of the observer total.
+        residual_after_draw = None if residual is None or draw is None else residual - draw
+        fields.extend([("previous_draw_us", draw), ("bridge_us", bridge),
+                       ("residual after forward and draw_us", residual_after_draw)])
     means = "   ".join(f"mean {name} {total / size:.2f}" if total is not None
                       else f"mean {name} unavailable" for name, total in fields)
     print(f"{label}   updates {first}-{last}   {means}   {rewinds} rewinds")

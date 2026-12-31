@@ -399,6 +399,8 @@ fn pack_log(
                             | "total_us"
                             | "checkpoint_us"
                             | "previous_forward_us"
+                            | "previous_draw_us"
+                            | "bridge_us"
                             | "interval_us"
                     )
                 });

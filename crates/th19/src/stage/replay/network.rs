@@ -1254,6 +1254,9 @@ impl Run {
         let previous_forward_us = crate::native::PREVIOUS_FORWARD_US
             .take()
             .filter(|_| session.ticks != 0);
+        let previous_draw_us = crate::native::PREVIOUS_DRAW_US
+            .take()
+            .filter(|_| session.ticks != 0);
         session.last = capture_start;
         if settings.bridge.is_some() && script.ticks() != TEST_TICKS && session.ticks >= ROUND_LIMIT
         {
@@ -1360,13 +1363,18 @@ impl Run {
         } else {
             None
         };
+        let mut bridge_us = None;
         let plan = match &mut session.driver {
             Driver::Local(pair) => pair.advance(seat)?,
             Driver::Live(pair) => pair.advance(submitted)?,
             Driver::Connected(link) => {
                 #[cfg(feature = "trial-replay")]
                 let _bridge = profile::time(Part::Bridge);
-                link.advance(submitted.ok_or("missing local input")?, session.delay, seat)?
+                let started = Instant::now();
+                let plan =
+                    link.advance(submitted.ok_or("missing local input")?, session.delay, seat)?;
+                bridge_us = Some(started.elapsed().as_micros() as u64);
+                plan
             }
             Driver::Reference
                 if matches!(script, Script::Duel(_)) && crate::netlab::TAPE.get().is_none() =>
@@ -1610,6 +1618,7 @@ impl Run {
             json!({"event":"network_tick","frame":frame,"native_frame":now.frame,"index":plan.frame,"confirmed":plan.confirmed,
             "depths":plan.depths,"submitted":submitted,"next":plan.next,"live":now.inputs,"draws":draws.wrapping_sub(session.draws),
             "worlds":worlds,"interval_us":interval_us,"previous_forward_us":previous_forward_us,
+            "previous_draw_us":previous_draw_us,"bridge_us":bridge_us,
             "checkpoint_us":checkpoint_us,"total_us":capture_start.elapsed().as_micros() as u64}),
         );
         Ok(())

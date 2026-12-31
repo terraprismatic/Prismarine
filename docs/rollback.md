@@ -72,6 +72,14 @@ before comparing the peers. Times are elapsed microseconds per update.
   interval between observer entries and the ordinary TH19 update respectively.
   Subtract the observer and forward times from the interval for the residual.
   This includes drawing, logging, scheduling and pacing, not just GPU work.
+- Newer trials also time the connected launcher's `advance` round trip as
+  `bridge_us` **inside** the current observer (including holds, input waits
+  and IPC). This is not Internet RTT. The **next** tick's `previous_draw_us`
+  totals native draw calls on the game thread after the previous forward
+  step. Subtract it from the residual, not the observer. This is not GPU
+  execution time. The remaining interval can include presentation outside
+  those calls, frame limiting, logging and scheduling. Legacy archives have
+  neither of these fields.
 - Missing measurements are unavailable, not zero. Don't add `local_read_us`
   to these timings: the launcher and game measure overlapping wall time.
 
@@ -885,6 +893,10 @@ accounted for short-lived allocations. The `pairs` count covers laser
 segments with their owners and ECL contexts with their nodes. The
 `curves` count covers curved lasers created and destroyed in one update.
 Each curve accounts for eight events, including its three arrays.
+`reused_pairs` is a subset of `pairs`: an old pair died and a captured
+successor reused storage in the same update. For `dc1963ef-arena` see the
+[allocation and pacing investigation](th19-eagler.md#field-check-dc1963ef-arena).
+An empty `missing` list alone does **not** prove release order or ownership.
 
 Priority 27 keeps 128 inline slots. Additional active nodes use separate
 200-byte allocations. Check the active list at manager +0x6414 and the

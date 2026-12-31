@@ -54,6 +54,7 @@ mod lab;
 #[cfg(feature = "offline-lab")]
 thread_local! {
     pub(crate) static PREVIOUS_FORWARD_US: Cell<Option<u64>> = const { Cell::new(None) };
+    pub(crate) static PREVIOUS_DRAW_US: Cell<Option<u64>> = const { Cell::new(None) };
     pub(crate) static WORLD_2_FACTORY: Cell<bool> = const { Cell::new(false) };
     pub(crate) static WORLD_2_FREE: Cell<usize> = const { Cell::new(0) };
 }
@@ -380,6 +381,8 @@ fn observe_update(base: usize, app: usize, step: impl FnOnce() -> i32) -> i32 {
         let started = Instant::now();
         let result = step();
         PREVIOUS_FORWARD_US.set(Some(started.elapsed().as_micros() as u64));
+        // Count only draws between the end of this step and the next observer.
+        PREVIOUS_DRAW_US.set(Some(0));
         return result;
     }
     if SAMPLES.load(Ordering::Relaxed) >= MAX_FRAME_REPORTS {
@@ -507,8 +510,19 @@ pub unsafe extern "C" fn prismarine_run_draw() -> i32 {
     }
     DRAWS.fetch_add(1, Ordering::Relaxed);
     count(|activity| activity.draws += 1);
+    #[cfg(feature = "offline-lab")]
+    let started = PREVIOUS_DRAW_US
+        .get()
+        .map(|elapsed| (elapsed, Instant::now()));
     // SAFETY: The original cdecl call has no arguments.
-    unsafe { (native.draw)() }
+    let result = unsafe { (native.draw)() };
+    #[cfg(feature = "offline-lab")]
+    if let Some((elapsed, start)) = started {
+        PREVIOUS_DRAW_US.set(Some(
+            elapsed.saturating_add(start.elapsed().as_micros() as u64),
+        ));
+    }
+    result
 }
 
 #[unsafe(no_mangle)]
