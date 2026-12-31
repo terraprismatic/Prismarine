@@ -603,6 +603,31 @@ pub(crate) fn releasing(addr: usize, live: &Allocations) {
         {
             return;
         }
+        // At 0x162b4 the base destructor still owns this segment. The link
+        // is cleared immediately afterwards, before either slot can be reused.
+        if !array
+            && len == 0x3c
+            && let Some(owner) = index.checked_sub(1).and_then(|i| t.entries.get(i))
+            && !owner.array
+            && owner.bytes.len() == 0x1f88
+            && owner.serial + 1 == b.serial
+        {
+            let base = owner.ptr.addr();
+            if owner.released.is_some()
+                || live.born(base) != Some(owner.serial)
+                || live.is_array(base)
+            {
+                return;
+            }
+            let Ok(reader) = live.reader(base, 0x1f88) else {
+                return;
+            };
+            if word(&reader, base + 0x868) != Some(addr as u32)
+                || word(&reader, base + 0x86c) != Some(1)
+            {
+                return;
+            }
+        }
         // A 16-byte object alone is ambiguous. Both ECL destruction
         // paths leave node[0] pointing to the just-freed context. Read
         // only the still-live node, never dereference the freed pointer.
@@ -701,55 +726,39 @@ fn timeout_suffix(prior: u64, live: &Allocations, serials: &[u64]) -> Option<usi
     })
 }
 
-// Suika/Orin frame 6612: a complete ECL pair is destroyed, then the
-// allocator immediately reuses its address for a different generation.
-// releasing() checked the old link before deletion; read only the new one.
-fn replaced_script(prior: u64, live: &Allocations, serials: &[u64], after: &Stage) -> bool {
-    if live.sequence().checked_sub(prior) != Some(6) || serials != [prior + 5, prior + 6] {
-        return false;
-    }
-    TAPE.with_borrow(|t| {
-        let mut entries = t.entries.iter().filter(|b| b.serial > prior);
-        let (Some(old), Some(link), Some(new), Some(node), None) = (
-            entries.next(),
-            entries.next(),
-            entries.next(),
-            entries.next(),
-            entries.next(),
-        ) else {
-            return false;
-        };
-        let context = new.ptr.addr();
-        let address = node.ptr.addr();
-        [old, link, new, node].iter().all(|b| !b.array)
-            && [old.serial, link.serial, new.serial, node.serial]
-                == [prior + 1, prior + 2, prior + 5, prior + 6]
-            && [
-                old.bytes.len(),
-                link.bytes.len(),
-                new.bytes.len(),
-                node.bytes.len(),
-            ] == [ecl::CONTEXT, ecl::NODE, ecl::CONTEXT, ecl::NODE]
-            && [old.released, link.released, new.released, node.released]
-                == [Some(prior + 3), Some(prior + 4), None, None]
-            && old.ptr == new.ptr
-            && (link.ptr == node.ptr || live.born(link.ptr.addr()).is_none())
-            && live.born(context) == Some(new.serial)
-            && live.born(address) == Some(node.serial)
-            && after.regions.get(&context).map(|r| r.kind) == Some(Kind::Core("ecl_context"))
-            && after.regions.get(&address).map(|r| r.kind) == Some(Kind::Core("ecl_node"))
-            && word(after, address) == Some(context as u32)
-    })
-}
-
-fn transient_groups(prior: u64, live: &Allocations, serials: &[u64]) -> Option<(usize, usize)> {
+// A release proves the end of a generation, not that its address stays
+// vacant. Only a separately validated, surviving birth can occupy it again.
+fn transient_groups(
+    prior: u64,
+    live: &Allocations,
+    serials: &[u64],
+    after: &Stage,
+) -> Option<(usize, usize, usize)> {
     let extra = live.sequence().checked_sub(prior + serials.len() as u64)?;
     if extra == 0 || !extra.is_multiple_of(4) {
         return None;
     }
     TAPE.with_borrow(|t| {
+        let captured = |birth: &Birth, kind: Kind| {
+            let addr = birth.ptr.addr();
+            !birth.array
+                && birth.released.is_none()
+                && serials.binary_search(&birth.serial).is_ok()
+                && live.born(addr) == Some(birth.serial)
+                && !live.is_array(addr)
+                && live.size(addr) == Some(birth.bytes.len())
+                && kind.retained_len() == Some(birth.bytes.len())
+                && after.regions.get(&addr).map(|r| r.kind) == Some(kind)
+        };
         let mut events = serials.to_vec();
-        for (first, second) in t.entries.iter().zip(t.entries.iter().skip(1)) {
+        let mut reused = 0;
+        for (i, first) in t.entries.iter().enumerate() {
+            if first.serial <= prior {
+                continue;
+            }
+            let Some(second) = t.entries.get(i + 1) else {
+                break;
+            };
             let (Some(a), Some(b)) = (first.released, second.released) else {
                 continue;
             };
@@ -758,20 +767,51 @@ fn transient_groups(prior: u64, live: &Allocations, serials: &[u64]) -> Option<(
             if first.array || second.array {
                 continue;
             }
-            let ordered = match (first.bytes.len(), second.bytes.len()) {
-                (0x1f88, 0x3c) => a == b + 1,
-                (ecl::CONTEXT, ecl::NODE) => b == a + 1,
-                _ => false,
-            };
-            if ordered
-                && first.serial > prior
-                && second.serial == first.serial + 1
-                && a.min(b) > second.serial
-                && live.born(first.ptr.addr()).is_none()
-                && live.born(second.ptr.addr()).is_none()
-            {
-                events.extend([first.serial, second.serial, a, b]);
+            if second.serial != first.serial + 1 || a.min(b) <= second.serial {
+                continue;
             }
+            let owner = live.born(first.ptr.addr());
+            let child = live.born(second.ptr.addr());
+            match (first.bytes.len(), second.bytes.len()) {
+                (0x1f88, 0x3c) if a == b + 1 && owner.is_none() => {
+                    // capture_lasers walked the new owner's segment list. The
+                    // replacement need not be the first segment of that list.
+                    if let Some(serial) = child {
+                        if serial <= a
+                            || !t.entries.iter().rev().any(|new| {
+                                new.ptr == second.ptr
+                                    && new.serial == serial
+                                    && captured(new, Kind::Core("laser_segment"))
+                            })
+                        {
+                            return None;
+                        }
+                        reused += 1;
+                    }
+                }
+                (ecl::CONTEXT, ecl::NODE) if b == a + 1 => {
+                    // releasing() checked the old node. Check the replacement
+                    // pair independently, even in a batch with other births.
+                    if owner.is_some() || child.is_some() {
+                        let new = t.entries.get(i + 2)?;
+                        let node = t.entries.get(i + 3)?;
+                        if a != second.serial + 1
+                            || new.serial != b + 1
+                            || node.serial != b + 2
+                            || new.ptr != first.ptr
+                            || (child.is_some() && node.ptr != second.ptr)
+                            || !captured(new, Kind::Core("ecl_context"))
+                            || !captured(node, Kind::Core("ecl_node"))
+                            || word(after, node.ptr.addr()) != Some(new.ptr.addr() as u32)
+                        {
+                            return None;
+                        }
+                        reused += 1;
+                    }
+                }
+                _ => continue,
+            }
+            events.extend([first.serial, second.serial, a, b]);
         }
         let pairs = (events.len() - serials.len()) / 4;
         let mut curves = 0;
@@ -800,7 +840,7 @@ fn transient_groups(prior: u64, live: &Allocations, serials: &[u64]) -> Option<(
         events
             .into_iter()
             .eq(prior + 1..=live.sequence())
-            .then_some((pairs, curves))
+            .then_some((pairs, curves, reused))
     })
 }
 
@@ -928,15 +968,11 @@ pub(super) fn transition(
             report(json!({"event":"transient_timeout","frame":after.frame(),"count":count}));
             return Ok(serials);
         }
-        if mode.is_late() && replaced_script(prior, live, &serials, after) {
-            report(json!({"event":"replaced_script","frame":after.frame()}));
-            return Ok(serials);
-        }
         if mode.is_late()
-            && let Some((pairs, curves)) = transient_groups(prior, live, &serials)
+            && let Some((pairs, curves, reused)) = transient_groups(prior, live, &serials, after)
         {
             report(json!({"event":"transient_pairs","frame":after.frame(),
-                "pairs":pairs,"curves":curves}));
+                "pairs":pairs,"curves":curves,"reused_pairs":reused}));
             return Ok(serials);
         }
         if after.frame() == 18000 {
@@ -1080,9 +1116,12 @@ mod tests {
     #[test]
     fn transient_curve_requires_all_three_owned_arrays_in_order() {
         let mut live = Allocations::default();
-        for case in 0..5 {
+        for case in 0..6 {
             let prior = live.sequence();
-            let mut slots = [0x19b0, 5376, 3072, 5700].map(|size| vec![0u8; size]);
+            // With capacity one the collision array is also 0x3c bytes.
+            let cap = if case == 5 { 1 } else { 95 };
+            let mut slots =
+                [0x19b0, (cap + 1) * 56, (cap + 1) * 32, cap * 60].map(|size| vec![0u8; size]);
             for (i, data) in slots.iter_mut().enumerate() {
                 let ptr = data.as_mut_ptr();
                 // SAFETY: The private buffers outlive registration and removal.
@@ -1099,7 +1138,8 @@ mod tests {
                 let link = slots[i + 1].as_ptr().addr() + usize::from(case == 1 && i == 0);
                 slots[0][offset..offset + 4].copy_from_slice(&link.to_le_bytes());
             }
-            slots[0][0x86c..0x870].copy_from_slice(&(95u32 + u32::from(case == 2)).to_le_bytes());
+            slots[0][0x86c..0x870]
+                .copy_from_slice(&(cap as u32 + u32::from(case == 2)).to_le_bytes());
             let order = if case == 3 {
                 [2, 1, 3, 0]
             } else {
@@ -1111,8 +1151,8 @@ mod tests {
                 live.remove(ptr);
             }
             assert_eq!(
-                transient_groups(prior, &live, &[]),
-                (case == 0).then_some((0, 1))
+                transient_groups(prior, &live, &[], &test_stage(1)),
+                (case == 0 || case == 5).then_some((0, 1, 0))
             );
         }
     }
@@ -1138,7 +1178,10 @@ mod tests {
                 releasing(ptr.addr(), &live);
                 live.remove(ptr);
             }
-            assert_eq!(transient_groups(prior, &live, &[]), valid.then_some((1, 0)));
+            assert_eq!(
+                transient_groups(prior, &live, &[], &test_stage(1)),
+                valid.then_some((1, 0, 0))
+            );
         }
     }
 
@@ -1180,17 +1223,150 @@ mod tests {
                 .insert(None, node.as_ptr().addr(), Kind::Core("ecl_node"), &node)
                 .unwrap();
             assert_eq!(
-                replaced_script(prior, &live, &[prior + 5, prior + 6], &after),
-                old_valid && new_valid
+                transient_groups(prior, &live, &[prior + 5, prior + 6], &after),
+                (old_valid && new_valid).then_some((1, 0, 1))
             );
-            assert!(!replaced_script(
-                prior,
-                &live,
-                &[prior + 1, prior + 2],
-                &after
-            ));
+            assert!(transient_groups(prior, &live, &[prior + 1, prior + 2], &after).is_none());
             live.remove(context.as_mut_ptr());
             live.remove(node.as_mut_ptr());
+        }
+    }
+
+    fn test_stage(frame: u32) -> Stage {
+        Stage::empty(Round {
+            address: 1,
+            frame,
+            flags: layout::ROUND_ACTIVE,
+            inputs: [0; 2],
+        })
+    }
+
+    /// # Safety
+    /// Keep the buffer live until removal or the end of the synthetic update.
+    unsafe fn birth(live: &mut Allocations, bytes: &mut [u8], array: bool) {
+        let ptr = bytes.as_mut_ptr();
+        unsafe {
+            if array {
+                live.register_array(ptr, bytes.len());
+            } else {
+                live.register(ptr, bytes.len());
+            }
+            record(ptr, bytes.len(), live.sequence(), array);
+        }
+    }
+
+    #[test]
+    fn mixed_script_reuse_keeps_only_captured_generations() {
+        // f214f011cb815c79: the host reused the context; the guest also reused the node.
+        for reuse_node in [false, true] {
+            TAPE.set(Tape::default());
+            let before = test_stage(10656);
+            let mut after = test_stage(10657);
+            let mut live = Allocations::default();
+            let mut slots = [
+                0x6ec,
+                ENEMY_LEN,
+                ecl::CONTEXT,
+                ecl::NODE,
+                ecl::CONTEXT,
+                ecl::NODE,
+                ecl::NODE,
+                264,
+            ]
+            .map(|n| vec![0u8; n]);
+            let node = if reuse_node { 5 } else { 6 };
+            for (i, target) in [(3, 2), (5, 4), (node, 4)] {
+                let addr = slots[target].as_ptr().addr();
+                slots[i][..4].copy_from_slice(&addr.to_le_bytes());
+            }
+            for slot in &mut slots[..6] {
+                // SAFETY: slots outlive the registry operations in this case.
+                unsafe { birth(&mut live, slot, false) };
+            }
+            for slot in &mut slots[4..6] {
+                let ptr = slot.as_mut_ptr();
+                releasing(ptr.addr(), &live);
+                live.remove(ptr);
+            }
+            for i in [4, node, 7] {
+                // SAFETY: both old generations have been removed.
+                unsafe { birth(&mut live, &mut slots[i], i == 7) };
+            }
+            for (i, kind) in [
+                (0, Kind::Core("world_2")),
+                (1, Kind::Enemy(1, 13519)),
+                (2, Kind::Core("ecl_context")),
+                (3, Kind::Core("ecl_node")),
+                (4, Kind::Core("ecl_context")),
+                (node, Kind::Core("ecl_node")),
+                (7, Kind::SpriteEffect(5, 264)),
+            ] {
+                after
+                    .insert(None, slots[i].as_ptr().addr(), kind, &slots[i])
+                    .unwrap();
+            }
+            assert_eq!(
+                transition(&before, &after, 0, &live, Mode::Late),
+                Ok(vec![1, 2, 3, 4, 9, 10, 11])
+            );
+            assert!(transition(&before, &after, 0, &live, Mode::Mixed).is_err());
+            after.regions.remove(&slots[node].as_ptr().addr());
+            assert!(transition(&before, &after, 0, &live, Mode::Late).is_err());
+        }
+    }
+
+    #[test]
+    fn laser_segment_reuse_requires_owner_link_and_captured_successor() {
+        // b697f1fa8e79a998: the fourth surviving segment reused the deleted child.
+        for case in 0..7 {
+            TAPE.set(Tape::default());
+            let mut live = Allocations::default();
+            let before = test_stage(3548);
+            let mut after = test_stage(3549);
+            let mut owner = vec![0u8; 0x1f88];
+            let mut segments = [[0u8; 0x3c]; 10];
+            let addr = segments[3].as_ptr().addr();
+            owner[0x868..0x86c].copy_from_slice(&(addr + usize::from(case == 1)).to_le_bytes());
+            owner[0x86c..0x870].copy_from_slice(&(1u32 + u32::from(case == 2)).to_le_bytes());
+            // SAFETY: owner and segments outlive registration and both releases.
+            unsafe {
+                birth(&mut live, &mut owner, false);
+                birth(&mut live, &mut segments[3], false);
+            }
+            let mut frees = [segments[3].as_mut_ptr(), owner.as_mut_ptr()];
+            if case == 3 {
+                frees.reverse();
+            }
+            for ptr in frees {
+                if case != 5 || ptr.addr() != addr {
+                    releasing(ptr.addr(), &live);
+                }
+                live.remove(ptr);
+            }
+            for segment in &mut segments {
+                let ptr = segment.as_ptr().addr();
+                // SAFETY: the earlier segment registration is gone.
+                unsafe {
+                    if case == 6 && ptr == addr {
+                        live.register(segment.as_mut_ptr(), segment.len());
+                    } else {
+                        birth(&mut live, segment, false);
+                    }
+                }
+                if case != 4 || ptr != addr {
+                    after
+                        .insert(None, ptr, Kind::Core("laser_segment"), segment)
+                        .unwrap();
+                }
+            }
+            let result = transition(&before, &after, 0, &live, Mode::Late);
+            if case == 0 {
+                assert_eq!(result, Ok((5..=14).collect()));
+            } else if case == 6 {
+                assert_eq!(result, Err("unknown spawn allocation"));
+            } else {
+                assert_eq!(result, Err("unaccounted allocator event"));
+            }
         }
     }
 
@@ -1207,6 +1383,9 @@ mod tests {
         let mut after = before.clone();
         let mut live = Allocations::default();
         let mut slots = [0x1f88, 0x3c, 0x1f88, 0x3c].map(|len| vec![7u8; len]);
+        let child = slots[1].as_ptr().addr();
+        slots[0][0x868..0x86c].copy_from_slice(&child.to_le_bytes());
+        slots[0][0x86c..0x870].copy_from_slice(&1u32.to_le_bytes());
         start_fresh(0, true).unwrap();
         begin(&[]).unwrap();
         for bytes in &mut slots {
@@ -1228,7 +1407,7 @@ mod tests {
             live.remove(ptr);
             assert_eq!(expected(0), live.sequence());
             if i == 1 {
-                assert!(transient_groups(0, &live, &[3, 4]).is_none());
+                assert!(transient_groups(0, &live, &[3, 4], &after).is_none());
             }
         }
         finish().unwrap();
@@ -1236,12 +1415,12 @@ mod tests {
             transition(&before, &after, 0, &live, Mode::Late),
             Ok(vec![3, 4])
         );
-        assert!(transient_groups(0, &live, &[3]).is_none());
-        assert!(transient_groups(1, &live, &[3, 4]).is_none());
+        assert!(transient_groups(0, &live, &[3], &after).is_none());
+        assert!(transient_groups(1, &live, &[3, 4], &after).is_none());
         finish_fresh(6).unwrap();
         // Any additional unexplained event must still fail the whole check.
         live.remove(slots[3].as_mut_ptr());
-        assert!(transient_groups(0, &live, &[3, 4]).is_none());
+        assert!(transient_groups(0, &live, &[3, 4], &after).is_none());
     }
     #[cfg(feature = "trial-replay")]
     fn reject_damage(live: &mut Allocations, ptr: *mut u8) {
